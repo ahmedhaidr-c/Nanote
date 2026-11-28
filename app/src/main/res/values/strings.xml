@@ -149,4 +149,55 @@
     <string name="open_folder">Open folder</string>
     <string name="add_favorite">Add to favorites</string>
     <string name="remove_favorite">Remove from favorites</string>
+
+    <!-- Text selection system -->
+    <string name="text_select_tool">Select text</string>
+    <string name="copy">Copy</string>
+    <string name="select_all">Select all</string>
+    <string name="translate">Translate</string>
+    <string name="ask_ai">Ask AI</string>
+    <string name="search_web">Web search</string>
+    <string name="highlight_text">Highlight</string>
+    <string name="copied">Copied</string>
+    <string name="selection_start_handle">Selection start handle</string>
+    <string name="selection_end_handle">Selection end handle</string>
+    <string name="ask_ai_copied">Text copied. Paste your question into %1$s.</string>
+    <string name="ask_ai_not_installed">%1$s is not installed on this device.</string>
+
+    <!-- OCR -->
+    <string name="ocr_prompt">This page has no selectable text (scanned image).</string>
+    <string name="ocr_run">Run OCR</string>
+    <string name="ocr_running">Recognizing text…</string>
+    <string name="close">Close</string>
+    <string name="clear">Clear</string>
+
+    <!-- Editor top bar -->
+    <string name="autosaved">All changes saved</string>
+    <string name="search_document">Search in document</string>
+    <string name="search_hint">Find text in this document…</string>
+    <string name="searching">Searching…</string>
+    <string name="page_number">Page %1$d</string>
+    <string name="page_thumbnails">Page thumbnails</string>
+    <string name="move_toolbar">Move toolbar to %1$s</string>
+    <string name="top">top</string>
+    <string name="bottom">bottom</string>
+
+    <!-- Toolbar -->
+    <string name="collapse_toolbar">Minimize toolbar</string>
+    <string name="expand_toolbar">Expand toolbar</string>
+    <string name="duplicate_selection">Duplicate selection</string>
+    <string name="change_color">Change color</string>
+    <string name="duplicate_page">Duplicate page</string>
+    <string name="drag_reorder_hint">Long-press a page to drag &amp; reorder</string>
+
+    <!-- Page template -->
+    <string name="paper_size">Paper size</string>
+    <string name="paper_color">Paper color</string>
+
+    <!-- Settings: AI assistant -->
+    <string name="ai_assistant">AI assistant</string>
+    <string name="ai_assistant_desc">Used by the "Ask AI" action on selected text</string>
+    <string name="ai_assistant_none">None (hide Ask AI)</string>
+    <string name="ai_none">None</string>
+    <string name="ai_not_installed">Not installed</string>
 </resources>

@@ -149,4 +149,55 @@
     <string name="open_folder">فتح المجلد</string>
     <string name="add_favorite">إضافة إلى المفضلة</string>
     <string name="remove_favorite">إزالة من المفضلة</string>
+
+    <!-- نظام تحديد النصوص -->
+    <string name="text_select_tool">تحديد النص</string>
+    <string name="copy">نسخ</string>
+    <string name="select_all">تحديد الكل</string>
+    <string name="translate">ترجمة</string>
+    <string name="ask_ai">اسأل الذكاء الاصطناعي</string>
+    <string name="search_web">بحث في الويب</string>
+    <string name="highlight_text">تمييز</string>
+    <string name="copied">تم النسخ</string>
+    <string name="selection_start_handle">مقبض بداية التحديد</string>
+    <string name="selection_end_handle">مقبض نهاية التحديد</string>
+    <string name="ask_ai_copied">تم نسخ النص. الصق سؤالك في %1$s.</string>
+    <string name="ask_ai_not_installed">تطبيق %1$s غير مثبت على هذا الجهاز.</string>
+
+    <!-- OCR -->
+    <string name="ocr_prompt">لا يوجد نص قابل للتحديد في هذه الصفحة (صورة ممسوحة).</string>
+    <string name="ocr_run">تشغيل OCR</string>
+    <string name="ocr_running">جارٍ التعرف على النص…</string>
+    <string name="close">إغلاق</string>
+    <string name="clear">مسح</string>
+
+    <!-- الشريط العلوي -->
+    <string name="autosaved">تم حفظ كل التغييرات</string>
+    <string name="search_document">بحث في المستند</string>
+    <string name="search_hint">ابحث عن نص في هذا المستند…</string>
+    <string name="searching">جارٍ البحث…</string>
+    <string name="page_number">صفحة %1$d</string>
+    <string name="page_thumbnails">مصغرات الصفحات</string>
+    <string name="move_toolbar">نقل شريط الأدوات إلى %1$s</string>
+    <string name="top">الأعلى</string>
+    <string name="bottom">الأسفل</string>
+
+    <!-- شريط الأدوات -->
+    <string name="collapse_toolbar">تصغير شريط الأدوات</string>
+    <string name="expand_toolbar">توسيع شريط الأدوات</string>
+    <string name="duplicate_selection">تكرار التحديد</string>
+    <string name="change_color">تغيير اللون</string>
+    <string name="duplicate_page">تكرار الصفحة</string>
+    <string name="drag_reorder_hint">اضغط مطولاً على صفحة للسحب وإعادة الترتيب</string>
+
+    <!-- قالب الصفحة -->
+    <string name="paper_size">حجم الورقة</string>
+    <string name="paper_color">لون الورقة</string>
+
+    <!-- الإعدادات: مساعد الذكاء الاصطناعي -->
+    <string name="ai_assistant">مساعد الذكاء الاصطناعي</string>
+    <string name="ai_assistant_desc">يُستخدم في إجراء "اسأل الذكاء الاصطناعي" على النص المحدد</string>
+    <string name="ai_assistant_none">بدون (إخفاء زر الاسأل)</string>
+    <string name="ai_none">بدون</string>
+    <string name="ai_not_installed">غير مثبت</string>
 </resources>

@@ -25,8 +25,8 @@ android {
         applicationId = "com.nanote.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "1.2.0"
     }
 
     signingConfigs {
@@ -122,4 +122,8 @@ dependencies {
     // PDF engines
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
     implementation("androidx.documentfile:documentfile:1.0.1")
+
+    // OCR for scanned PDFs — thin Google Play Services wrapper; the model is
+    // downloaded on demand the first time the user runs OCR (Latin scripts).
+    implementation("com.google.android.gms:play-services-mlkit-text-recognition:19.0.2")
 }
