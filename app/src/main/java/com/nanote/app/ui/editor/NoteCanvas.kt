@@ -174,20 +174,22 @@ fun NoteCanvas(
         val s = st.value
         val pid = s.selectedPageId ?: return false
         val content = s.contents[pid] ?: return false
+        val selTop = layoutState.value.topOf(pid) ?: return false
+        val local = Offset(point.x, point.y - selTop)
         s.selection.forEach { id ->
             content.strokes.find { it.id == id }?.let { b ->
                 val bb = InkGeometry.strokeBBox(b, 4f)
-                if (point.x >= bb[0] && point.x <= bb[2] && point.y >= bb[1] && point.y <= bb[3]) return true
+                if (local.x >= bb[0] && local.x <= bb[2] && local.y >= bb[1] && local.y <= bb[3]) return true
             }
             content.texts.find { it.id == id }?.let { t ->
                 val m = PagePainter.measureText(t)
-                if (point.x >= t.x - 4 && point.x <= t.x + m[0] + 4 &&
-                    point.y >= t.y - 4 && point.y <= t.y + m[1] + 4
+                if (local.x >= t.x - 4 && local.x <= t.x + m[0] + 4 &&
+                    local.y >= t.y - 4 && local.y <= t.y + m[1] + 4
                 ) return true
             }
             content.images.find { it.id == id }?.let { img ->
-                if (point.x >= img.x - 4 && point.x <= img.x + img.w + 4 &&
-                    point.y >= img.y - 4 && point.y <= img.y + img.h + 4
+                if (local.x >= img.x - 4 && local.x <= img.x + img.w + 4 &&
+                    local.y >= img.y - 4 && local.y <= img.y + img.h + 4
                 ) return true
             }
         }
@@ -216,14 +218,21 @@ fun NoteCanvas(
                     val isMouse = down.type == PointerType.Mouse
                     val canDraw = isStylus || isMouse || isPenEraser || !stylusOnly
 
-                    val effectiveTool = if (isPenEraser) Tool.ERASER else s.tool
+                    // Hand tool always pans, regardless of pointer type.
+                    val isHandTool = s.tool == Tool.HAND
+                    val effectiveTool = if (isPenEraser) Tool.ERASER else if (isHandTool) Tool.HAND else s.tool
                     val isShapeTool = effectiveTool == Tool.SHAPE_LINE ||
                         effectiveTool == Tool.SHAPE_RECT ||
                         effectiveTool == Tool.SHAPE_CIRCLE ||
                         effectiveTool == Tool.SHAPE_ARROW
 
+                    // Coordinates passed to the ViewModel are PAGE-LOCAL (origin at the
+                    // page's top-left). The canvas renders each page picture translated by
+                    // its top offset, so strokes must be stored page-relative to land
+                    // exactly under the pen tip on every page (PDF or paper).
                     var mode = MODE_PAN
                     var pageId: String? = null
+                    var pageTop = 0f // content-space Y of the active page's top edge
                     val downContent = zoom.screenToContent(down.position)
 
                     when {
@@ -232,10 +241,11 @@ fun NoteCanvas(
                             if (hit != null) {
                                 mode = MODE_DRAW
                                 pageId = hit.id
+                                pageTop = layoutState.value.topOf(hit.id) ?: 0f
                                 liveStrokePageId = hit.id
                                 cb.value.strokeBegin(
                                     hit.id,
-                                    InkPoint(downContent.x, downContent.y, down.pressure, down.uptimeMillis)
+                                    InkPoint(downContent.x, downContent.y - pageTop, down.pressure, down.uptimeMillis)
                                 )
                             }
                         }
@@ -244,6 +254,7 @@ fun NoteCanvas(
                             if (hit != null) {
                                 mode = MODE_DRAW
                                 pageId = hit.id
+                                pageTop = layoutState.value.topOf(hit.id) ?: 0f
                                 liveShapePageId = hit.id
                                 liveParts = emptyList()
                             }
@@ -253,7 +264,8 @@ fun NoteCanvas(
                             if (hit != null) {
                                 mode = MODE_ERASE
                                 pageId = hit.id
-                                cb.value.eraseAt(hit.id, downContent.x, downContent.y)
+                                pageTop = layoutState.value.topOf(hit.id) ?: 0f
+                                cb.value.eraseAt(hit.id, downContent.x, downContent.y - pageTop)
                             }
                         }
                         canDraw && effectiveTool == Tool.LASSO -> {
@@ -264,10 +276,11 @@ fun NoteCanvas(
                             } else if (hit != null) {
                                 mode = MODE_LASSO
                                 pageId = hit.id
+                                pageTop = layoutState.value.topOf(hit.id) ?: 0f
                                 lassoPageId = hit.id
                                 cb.value.lassoBegin(
                                     hit.id,
-                                    InkPoint(downContent.x, downContent.y, down.pressure, down.uptimeMillis)
+                                    InkPoint(downContent.x, downContent.y - pageTop, down.pressure, down.uptimeMillis)
                                 )
                             }
                         }
@@ -275,7 +288,8 @@ fun NoteCanvas(
                     }
 
                     val drawingShape = isShapeTool && mode == MODE_DRAW
-                    val shapeStart = downContent
+                    val shapeStart =
+                        if (drawingShape) Offset(downContent.x, downContent.y - pageTop) else Offset.Zero
 
                     var lastPos = down.position
                     var farMoved = false
@@ -291,19 +305,27 @@ fun NoteCanvas(
                         when (mode) {
                             MODE_DRAW -> {
                                 if (drawingShape) {
-                                    liveParts = sampleShapeParts(effectiveTool, shapeStart, contentP)
+                                    liveParts = sampleShapeParts(
+                                        effectiveTool,
+                                        shapeStart,
+                                        Offset(contentP.x, contentP.y - pageTop)
+                                    )
                                 } else {
                                     cb.value.strokeMove(
-                                        InkPoint(contentP.x, contentP.y, active.pressure, active.uptimeMillis)
+                                        InkPoint(contentP.x, contentP.y - pageTop, active.pressure, active.uptimeMillis)
                                     )
                                 }
                             }
                             MODE_ERASE -> {
-                                val pid = layoutState.value.pageAt(contentP.x, contentP.y)?.id ?: pageId
-                                if (pid != null) cb.value.eraseAt(pid, contentP.x, contentP.y)
+                                val hitPage = layoutState.value.pageAt(contentP.x, contentP.y)
+                                val pid = hitPage?.id ?: pageId
+                                if (pid != null) {
+                                    val t = hitPage?.let { layoutState.value.topOf(it.id) } ?: pageTop
+                                    cb.value.eraseAt(pid, contentP.x, contentP.y - t)
+                                }
                             }
                             MODE_LASSO -> cb.value.lassoMove(
-                                InkPoint(contentP.x, contentP.y, active.pressure, active.uptimeMillis)
+                                InkPoint(contentP.x, contentP.y - pageTop, active.pressure, active.uptimeMillis)
                             )
                             MODE_MOVE -> cb.value.selectionMoveBy(
                                 delta.x / zoom.scale,
@@ -407,7 +429,8 @@ fun NoteCanvas(
                                 if (s2.tool == Tool.TEXT && !isStylus && !isPenEraser) {
                                     val cp = zoom.screenToContent(down.position)
                                     layoutState.value.pageAt(cp.x, cp.y)?.let {
-                                        cb.value.onTap(it.id, cp.x, cp.y)
+                                        val t = layoutState.value.topOf(it.id) ?: 0f
+                                        cb.value.onTap(it.id, cp.x, cp.y - t)
                                     }
                                 } else if (s2.tool == Tool.LASSO) {
                                     cb.value.onLassoTap()
@@ -490,7 +513,7 @@ fun NoteCanvas(
                                 liveParts.forEach { pts ->
                                     PagePainter.drawStroke(
                                         c.nativeCanvas,
-                                        StrokeDto("preview", "PEN", config.color, config.size, pts)
+                                        StrokeDto("preview", "PEN", config.color, config.size, 255, pts)
                                     )
                                 }
                                 c.nativeCanvas.restore()

@@ -7,12 +7,17 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.nanote.app.data.LibraryRepository
 import com.nanote.app.data.NoteStore
+import com.nanote.app.data.SettingsRepository
+import com.nanote.app.data.ToolSettings
 import com.nanote.app.data.db.NotebookEntity
 import com.nanote.app.data.db.PageEntity
+import com.nanote.app.domain.EraserMode
 import com.nanote.app.domain.InkPoint
 import com.nanote.app.domain.PageContentDto
 import com.nanote.app.domain.PageTemplate
 import com.nanote.app.domain.PenConfig
+import com.nanote.app.domain.PenPresetDto
+import com.nanote.app.domain.PenType
 import com.nanote.app.domain.StrokeDto
 import com.nanote.app.domain.TextDto
 import com.nanote.app.domain.Tool
@@ -38,16 +43,24 @@ data class EditorUiState(
     val bitmaps: Map<String, Bitmap> = emptyMap(),
     val tool: Tool = Tool.PEN,
     val penConfigs: Map<Tool, PenConfig> = mapOf(
-        Tool.PEN to PenConfig(0xFF1E63E0, 2.4f),
-        Tool.HIGHLIGHTER to PenConfig(0xFFFFE066, 16f),
-        Tool.ERASER to PenConfig(0xFF000000, 14f)
+        Tool.PEN to PenConfig(0xFF2563EB, 2.4f, PenType.BALLPOINT),
+        Tool.HIGHLIGHTER to PenConfig(0xFFFFE066, 16f, PenType.BALLPOINT, 0.42f),
+        Tool.ERASER to PenConfig(0xFF000000, 14f, PenType.BALLPOINT, 0.42f, EraserMode.STROKE)
     ),
+    /** User-customized order of tools shown in the floating toolbar. */
+    val toolbarTools: List<String> = ToolSettings.DEFAULT_TOOLBAR,
+    /** Saved pen presets. */
+    val penPresets: List<PenPresetDto> = emptyList(),
+    /** User-saved favorite colors. */
+    val favoriteColors: List<Long> = emptyList(),
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
     val selection: Set<String> = emptySet(),
     val selectedPageId: String? = null,
     val exporting: Boolean = false,
-    val currentPage: Int = 0
+    val currentPage: Int = 0,
+    /** True once persisted tool settings have been applied. */
+    val settingsLoaded: Boolean = false
 )
 
 /** Undoable editor operations. */
@@ -75,6 +88,13 @@ sealed interface UndoOp {
 
     data class TextEdited(val pageId: String, val old: TextDto, val new: TextDto) : UndoOp
 
+    /** Precise eraser drag: originals removed + pieces that remain in their place. */
+    data class CompositeRemoved(
+        val pageId: String,
+        val removed: List<StrokeDto>,
+        val added: List<StrokeDto>
+    ) : UndoOp
+
     data class PageAdded(val page: PageEntity) : UndoOp
 
     data class PageRemoved(val page: PageEntity, val index: Int) : UndoOp
@@ -88,6 +108,7 @@ class EditorViewModel @Inject constructor(
     private val noteStore: NoteStore,
     private val pdfOps: PdfOps,
     private val pdfRender: PdfRenderManager,
+    private val settingsRepo: SettingsRepository,
     savedStateHandle: SavedStateHandle
 ) : ViewModel() {
 
@@ -114,6 +135,34 @@ class EditorViewModel @Inject constructor(
     private var moveAcc: UndoOp.ContentMoved? = null
 
     init {
+        viewModelScope.launch {
+            // Restore persisted tool settings (pen types, colors, presets, toolbar order).
+            settingsRepo.toolSettings.collect { ts ->
+                if (!_state.value.settingsLoaded) {
+                    _state.update { s ->
+                        s.copy(
+                            penConfigs = mapOf(
+                                Tool.PEN to PenConfig(
+                                    ts.penColor, ts.penSize,
+                                    runCatching { PenType.valueOf(ts.penType) }.getOrDefault(PenType.BALLPOINT)
+                                ),
+                                Tool.HIGHLIGHTER to PenConfig(
+                                    ts.hlColor, ts.hlSize, PenType.BALLPOINT, ts.hlOpacity
+                                ),
+                                Tool.ERASER to PenConfig(
+                                    0xFF000000, ts.eraserSize, PenType.BALLPOINT, 0.42f,
+                                    if (ts.eraserPrecise) EraserMode.PRECISE else EraserMode.STROKE
+                                )
+                            ),
+                            toolbarTools = ts.toolbarTools,
+                            penPresets = ts.penPresets,
+                            favoriteColors = ts.favoriteColors,
+                            settingsLoaded = true
+                        )
+                    }
+                }
+            }
+        }
         viewModelScope.launch {
             repo.observeNotebook(notebookId).collect { nb ->
                 if (nb == null) return@collect
@@ -205,6 +254,68 @@ class EditorViewModel @Inject constructor(
 
     fun setToolConfig(tool: Tool, config: PenConfig) {
         _state.update { it.copy(penConfigs = it.penConfigs + (tool to config)) }
+        persistToolSettings()
+    }
+
+    fun setToolbarTools(tools: List<String>) {
+        _state.update { it.copy(toolbarTools = tools) }
+        persistToolSettings()
+    }
+
+    fun savePenPreset(name: String) {
+        val s = _state.value
+        val cfg = s.penConfigs[Tool.PEN] ?: return
+        val preset = PenPresetDto(name.ifBlank { "Preset" }, cfg.penType.name, cfg.color, cfg.size)
+        _state.update {
+            it.copy(penPresets = (listOf(preset) + it.penPresets.filter { p ->
+                !(p.penType == preset.penType && p.color == preset.color && p.size == preset.size)
+            }).take(12))
+        }
+        persistToolSettings()
+    }
+
+    fun applyPenPreset(preset: PenPresetDto) {
+        val type = runCatching { PenType.valueOf(preset.penType) }.getOrDefault(PenType.BALLPOINT)
+        setToolConfig(Tool.PEN, PenConfig(preset.color, preset.size, type))
+    }
+
+    fun deletePenPreset(name: String) {
+        _state.update { it.copy(penPresets = it.penPresets.filterNot { p -> p.name == name }) }
+        persistToolSettings()
+    }
+
+    fun toggleFavoriteColor(color: Long) {
+        _state.update { s ->
+            val favs = if (color in s.favoriteColors) s.favoriteColors - color
+            else (listOf(color) + s.favoriteColors).take(10)
+            s.copy(favoriteColors = favs)
+        }
+        persistToolSettings()
+    }
+
+    private fun currentToolSettings(): ToolSettings {
+        val s = _state.value
+        val pen = s.penConfigs[Tool.PEN] ?: PenConfig()
+        val hl = s.penConfigs[Tool.HIGHLIGHTER] ?: PenConfig(0xFFFFE066, 16f)
+        val er = s.penConfigs[Tool.ERASER] ?: PenConfig(0xFF000000, 14f)
+        return ToolSettings(
+            penColor = pen.color,
+            penSize = pen.size,
+            penType = pen.penType.name,
+            hlColor = hl.color,
+            hlSize = hl.size,
+            hlOpacity = hl.opacity,
+            eraserSize = er.size,
+            eraserPrecise = er.eraserMode == EraserMode.PRECISE,
+            penPresets = s.penPresets,
+            favoriteColors = s.favoriteColors,
+            toolbarTools = s.toolbarTools
+        )
+    }
+
+    private fun persistToolSettings() {
+        val snapshot = currentToolSettings()
+        viewModelScope.launch { settingsRepo.setToolSettings(snapshot) }
     }
 
     // ---------------- strokes ----------------
@@ -216,11 +327,21 @@ class EditorViewModel @Inject constructor(
         val isHighlighter = s.tool == Tool.HIGHLIGHTER
         val config = s.penConfigs[s.tool] ?: PenConfig()
         currentStrokePageId = pageId
+        val toolName = when {
+            isHighlighter -> "HIGHLIGHTER"
+            else -> when (config.penType) {
+                PenType.BALLPOINT -> "PEN"
+                PenType.FOUNTAIN -> "PEN_FOUNTAIN"
+                PenType.PENCIL -> "PEN_PENCIL"
+                PenType.BRUSH -> "PEN_BRUSH"
+            }
+        }
         liveStroke.value = StrokeDto(
             id = noteStore.newId(),
-            tool = if (isHighlighter) "HIGHLIGHTER" else "PEN",
+            tool = toolName,
             color = config.color,
             size = config.size,
+            alpha = if (isHighlighter) (config.opacity * 255).toInt().coerceIn(20, 250) else 255,
             points = listOf(point)
         )
     }
@@ -255,12 +376,19 @@ class EditorViewModel @Inject constructor(
         if (parts.isEmpty()) return
         val s = _state.value
         val config = s.penConfigs[Tool.PEN] ?: PenConfig()
+        val toolName = when (config.penType) {
+            PenType.BALLPOINT -> "PEN"
+            PenType.FOUNTAIN -> "PEN_FOUNTAIN"
+            PenType.PENCIL -> "PEN_PENCIL"
+            PenType.BRUSH -> "PEN_BRUSH"
+        }
         val strokes = parts.map { pts ->
             StrokeDto(
                 id = noteStore.newId(),
-                tool = "PEN",
+                tool = toolName,
                 color = config.color,
                 size = config.size,
+                alpha = 255,
                 points = pts
             )
         }
@@ -272,25 +400,82 @@ class EditorViewModel @Inject constructor(
     fun eraseAt(pageId: String, x: Float, y: Float) {
         val s = _state.value
         val content = s.contents[pageId] ?: return
-        val radius = (s.penConfigs[Tool.ERASER]?.size ?: 14f) * 0.6f
-        val hit = content.strokes.filter { InkGeometry.distanceToStroke(x, y, it) <= radius }
-        if (hit.isEmpty()) return
+        val eraser = s.penConfigs[Tool.ERASER]
+        val radius = (eraser?.size ?: 14f) * 0.6f
+        val precise = eraser?.eraserMode == EraserMode.PRECISE
         if (erasePageId != null && erasePageId != pageId) endErase()
-        applyRemove(pageId, hit)
-        val existing = eraseOp
-        eraseOp = if (existing != null) {
-            existing.copy(strokes = existing.strokes + hit)
+        if (precisePageId != null && precisePageId != pageId) endErase()
+        if (precise) {
+            // Precise eraser: cut every hit stroke into its remaining pieces.
+            val hit = content.strokes.filter { InkGeometry.distanceToStroke(x, y, it) <= radius }
+            if (hit.isEmpty()) return
+            val createdIds = preciseCreated.map { it.id }.toHashSet()
+            hit.forEach { stroke ->
+                val pieces = splitStrokeAt(stroke, x, y, radius)
+                applyRemove(pageId, listOf(stroke))
+                preciseRemovedIds.add(stroke.id)
+                if (stroke.id !in createdIds) preciseOriginals.add(stroke)
+                if (pieces.isNotEmpty()) {
+                    applyAdd(pageId, strokes = pieces)
+                    preciseCreated.addAll(pieces)
+                }
+            }
+            precisePageId = pageId
         } else {
-            erasePageId = pageId
-            UndoOp.ContentRemoved(pageId, strokes = hit)
+            // Stroke eraser: removes whole strokes it touches.
+            val hit = content.strokes.filter { InkGeometry.distanceToStroke(x, y, it) <= radius }
+            if (hit.isEmpty()) return
+            applyRemove(pageId, hit)
+            val existing = eraseOp
+            eraseOp = if (existing != null) {
+                existing.copy(strokes = existing.strokes + hit)
+            } else {
+                erasePageId = pageId
+                UndoOp.ContentRemoved(pageId, strokes = hit)
+            }
         }
     }
+
+    /** Pieces left after removing points within the erase circle. */
+    private fun splitStrokeAt(stroke: StrokeDto, x: Float, y: Float, radius: Float): List<StrokeDto> {
+        val pieces = ArrayList<StrokeDto>()
+        var current = ArrayList<InkPoint>()
+        for (pt in stroke.points) {
+            if (InkGeometry.distance(x, y, pt.x, pt.y) <= radius) {
+                if (current.size >= 2) {
+                    pieces.add(stroke.copy(id = noteStore.newId(), points = current))
+                }
+                current = ArrayList()
+            } else {
+                current.add(pt)
+            }
+        }
+        if (current.size >= 2) pieces.add(stroke.copy(id = noteStore.newId(), points = current))
+        return pieces
+    }
+
+    // precise-eraser drag accumulators (one composite undo step per drag)
+    private var precisePageId: String? = null
+    private val preciseOriginals = ArrayList<StrokeDto>() // strokes that existed before the drag
+    private val preciseCreated = ArrayList<StrokeDto>()   // pieces created during the drag
+    private val preciseRemovedIds = HashSet<String>()     // every id removed during the drag
 
     fun endErase() {
         val op = eraseOp
         eraseOp = null
         erasePageId = null
         if (op != null) pushUndo(op)
+        val pPage = precisePageId
+        if (pPage != null) {
+            val finalPieces = preciseCreated.filter { it.id !in preciseRemovedIds }
+            if (preciseOriginals.isNotEmpty() || finalPieces.isNotEmpty()) {
+                pushUndo(UndoOp.CompositeRemoved(pPage, preciseOriginals.toList(), finalPieces))
+            }
+            precisePageId = null
+            preciseOriginals.clear()
+            preciseCreated.clear()
+            preciseRemovedIds.clear()
+        }
     }
 
     // ---------------- lasso & selection ----------------
@@ -506,6 +691,10 @@ class EditorViewModel @Inject constructor(
             is UndoOp.ContentRemoved -> applyRemove(op.pageId, op.strokes, op.texts, op.images)
             is UndoOp.ContentMoved -> applyMove(op.pageId, op.ids, op.dx, op.dy)
             is UndoOp.TextEdited -> applyText(op.pageId, op.old, op.new)
+            is UndoOp.CompositeRemoved -> {
+                applyRemove(op.pageId, op.removed)
+                if (op.added.isNotEmpty()) applyAdd(op.pageId, strokes = op.added)
+            }
             is UndoOp.PageAdded -> viewModelScope.launch {
                 repo.insertPageEntity(op.page)
                 _state.update { s ->
@@ -531,6 +720,10 @@ class EditorViewModel @Inject constructor(
             is UndoOp.ContentRemoved -> applyAdd(op.pageId, op.strokes, op.texts, op.images)
             is UndoOp.ContentMoved -> applyMove(op.pageId, op.ids, -op.dx, -op.dy)
             is UndoOp.TextEdited -> applyText(op.pageId, op.new, op.old)
+            is UndoOp.CompositeRemoved -> {
+                applyRemove(op.pageId, op.added)
+                applyAdd(op.pageId, strokes = op.removed)
+            }
             is UndoOp.PageAdded -> viewModelScope.launch {
                 repo.deletePageEntity(op.page)
                 _state.update { s -> s.copy(pages = s.pages.filter { it.id != op.page.id }) }

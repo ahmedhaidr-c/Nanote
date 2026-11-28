@@ -3,33 +3,21 @@ package com.nanote.app.ui.editor
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.AddPhotoAlternate
-import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.FileDownload
-import androidx.compose.material.icons.rounded.Image
-import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.NoteAdd
-import androidx.compose.material.icons.rounded.Redo
-import androidx.compose.material.icons.rounded.Save
-import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Undo
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -38,23 +26,22 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import com.nanote.app.R
 import com.nanote.app.SettingsViewModel
-import com.nanote.app.domain.PenConfig
 import com.nanote.app.domain.TextDto
 import com.nanote.app.ink.PagePainter
 import com.nanote.app.util.ShareUtils
 import java.io.File
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun EditorScreen(
     notebookId: String,
@@ -72,24 +59,12 @@ fun EditorScreen(
     val context = LocalContext.current
     val zoom = remember { ZoomState() }
 
-    var menuOpen by remember { mutableStateOf(false) }
     var renameOpen by remember { mutableStateOf(false) }
     var templateOpen by remember { mutableStateOf(false) }
     var newTextAt by remember { mutableStateOf<Triple<String, Float, Float>?>(null) }
     var editPair by remember { mutableStateOf<Pair<String, TextDto>?>(null) }
 
     val failedMsg = stringResource(R.string.failed)
-
-    fun findTextAt(pageId: String, x: Float, y: Float): TextDto? {
-        val content = state.contents[pageId] ?: return null
-        content.texts.forEach { t ->
-            val m = PagePainter.measureText(t)
-            if (x >= t.x - 4 && x <= t.x + m[0] + 4 && y >= t.y - 4 && y <= t.y + m[1] + 4) {
-                return t
-            }
-        }
-        return null
-    }
 
     val callbacks = remember(vm) {
         NoteCanvasCallbacks(
@@ -157,185 +132,115 @@ fun EditorScreen(
         }
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = null
-                        )
-                    }
-                },
-                title = {
-                    Column {
-                        Text(
-                            text = state.notebook?.title ?: "",
-                            style = MaterialTheme.typography.titleMedium,
-                            maxLines = 1,
-                        )
-                        Text(
-                            text = stringResource(
-                                R.string.page_indicator,
-                                (state.currentPage + 1).coerceAtLeast(1),
-                                state.pages.size.coerceAtLeast(1)
-                            ),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                },
-                actions = {
-                    IconButton(onClick = vm::undo, enabled = state.canUndo) {
-                        Icon(Icons.Rounded.Undo, contentDescription = stringResource(R.string.undo))
-                    }
-                    IconButton(onClick = vm::redo, enabled = state.canRedo) {
-                        Icon(Icons.Rounded.Redo, contentDescription = stringResource(R.string.redo))
-                    }
-                    IconButton(onClick = { menuOpen = true }) {
-                        Icon(
-                            Icons.Rounded.MoreVert,
-                            contentDescription = null
-                        )
-                    }
-                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.add_page)) },
-                            leadingIcon = { Icon(Icons.Rounded.NoteAdd, null) },
-                            onClick = {
-                                menuOpen = false
-                                vm.addPage(state.currentPage)
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.delete_page)) },
-                            leadingIcon = { Icon(Icons.Rounded.Delete, null) },
-                            onClick = {
-                                menuOpen = false
-                                if (state.pages.size > 1) vm.deletePage(state.currentPage)
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.template)) },
-                            onClick = { menuOpen = false; templateOpen = true }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.insert_image)) },
-                            leadingIcon = { Icon(Icons.Rounded.AddPhotoAlternate, null) },
-                            onClick = {
-                                menuOpen = false
-                                imagePicker.launch(arrayOf("image/*"))
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Zoom +") },
-                            onClick = {
-                                menuOpen = false
-                                zoom.zoomBy(1.4f, androidx.compose.ui.geometry.Offset(400f, 400f))
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Zoom -") },
-                            onClick = {
-                                menuOpen = false
-                                zoom.zoomBy(1f / 1.4f, androidx.compose.ui.geometry.Offset(400f, 400f))
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.export_pdf)) },
-                            leadingIcon = { Icon(Icons.Rounded.FileDownload, null) },
-                            onClick = {
-                                menuOpen = false
-                                vm.exportPdf(exportsDir()) { file ->
-                                    if (file != null) {
-                                        ShareUtils.shareFile(context, file, "application/pdf")
-                                    } else {
-                                        Toast.makeText(context, failedMsg, Toast.LENGTH_SHORT).show()
-                                    }
-                                }
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.export_png)) },
-                            leadingIcon = { Icon(Icons.Rounded.Image, null) },
-                            onClick = {
-                                menuOpen = false
-                                vm.exportPng(exportsDir()) { file ->
-                                    if (file != null) {
-                                        ShareUtils.shareFile(context, file, "image/png")
-                                    } else {
-                                        Toast.makeText(context, failedMsg, Toast.LENGTH_SHORT).show()
-                                    }
-                                }
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.save_as)) },
-                            leadingIcon = { Icon(Icons.Rounded.Save, null) },
-                            onClick = {
-                                menuOpen = false
-                                val title = state.notebook?.title ?: "notebook"
-                                saveAsLauncher.launch("$title.pdf")
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.settings)) },
-                            leadingIcon = { Icon(Icons.Rounded.Settings, null) },
-                            onClick = {
-                                menuOpen = false
-                                onOpenSettings()
-                            }
-                        )
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background
-                )
+    // Fullscreen canvas with floating chrome (Notewise style)
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+    ) {
+        if (state.notebook == null) {
+            CircularProgressIndicator(Modifier.align(Alignment.Center))
+        } else {
+            NoteCanvas(
+                state = state,
+                zoom = zoom,
+                stylusOnly = settings.stylusOnly,
+                liveStroke = liveStroke,
+                liveLasso = liveLasso,
+                callbacks = callbacks,
+                modifier = Modifier.fillMaxSize()
             )
-        },
-        bottomBar = {
-            if (state.selection.isNotEmpty()) {
-                SelectionBar(
-                    count = state.selection.size,
-                    onDelete = vm::deleteSelection,
-                    onDeselect = vm::clearSelection
-                )
-            } else {
-                ToolDock(
-                    state = state,
-                    onSelectTool = vm::setTool,
-                    onConfigChange = { tool, color, size ->
-                        vm.setToolConfig(tool, PenConfig(color, size))
-                    }
-                )
-            }
-        }
-    ) { padding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-        ) {
-            if (state.notebook == null) {
-                CircularProgressIndicator(Modifier.align(Alignment.Center))
-            } else {
-                NoteCanvas(
-                    state = state,
-                    zoom = zoom,
-                    stylusOnly = settings.stylusOnly,
-                    liveStroke = liveStroke,
-                    liveLasso = liveLasso,
-                    callbacks = callbacks,
-                    modifier = Modifier.fillMaxSize()
-                )
-                if (state.exporting) {
-                    CircularProgressIndicator(
-                        Modifier
-                            .align(Alignment.Center)
-                            .padding(16.dp)
+
+            // Title chip (top-center, transparent overlay, below status bar)
+            Surface(
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                shape = RoundedCornerShape(14.dp),
+                shadowElevation = 3.dp,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .padding(top = 8.dp)
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .clickable { renameOpen = true }
+                ) {
+                    Text(
+                        text = state.notebook?.title ?: "",
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = stringResource(
+                            R.string.page_indicator,
+                            (state.currentPage + 1).coerceAtLeast(1),
+                            state.pages.size.coerceAtLeast(1)
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+            }
+
+            // Floating toolbar (bottom-center)
+            FloatingToolbar(
+                state = state,
+                zoom = zoom,
+                onBack = onBack,
+                onUndo = vm::undo,
+                onRedo = vm::redo,
+                onSelectTool = vm::setTool,
+                onConfigChange = vm::setToolConfig,
+                onImage = { imagePicker.launch(arrayOf("image/*")) },
+                onAddPage = { vm.addPage(state.currentPage) },
+                onDeletePage = { if (state.pages.size > 1) vm.deletePage(state.currentPage) },
+                onTemplate = { templateOpen = true },
+                onRename = { renameOpen = true },
+                onExportPdf = {
+                    vm.exportPdf(exportsDir()) { file ->
+                        if (file != null) {
+                            ShareUtils.shareFile(context, file, "application/pdf")
+                        } else {
+                            Toast.makeText(context, failedMsg, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                },
+                onExportPng = {
+                    vm.exportPng(exportsDir()) { file ->
+                        if (file != null) {
+                            ShareUtils.shareFile(context, file, "image/png")
+                        } else {
+                            Toast.makeText(context, failedMsg, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                },
+                onSaveAs = {
+                    val title = state.notebook?.title ?: "notebook"
+                    saveAsLauncher.launch("$title.pdf")
+                },
+                onSettings = onOpenSettings,
+                onDeleteSelection = vm::deleteSelection,
+                onClearSelection = vm::clearSelection,
+                onToggleFavoriteColor = vm::toggleFavoriteColor,
+                onSavePreset = vm::savePenPreset,
+                onApplyPreset = vm::applyPenPreset,
+                onDeletePreset = vm::deletePenPreset,
+                onToolbarOrderChange = vm::setToolbarTools,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .windowInsetsPadding(WindowInsets.navigationBars)
+                    .padding(bottom = 8.dp)
+            )
+
+            if (state.exporting) {
+                CircularProgressIndicator(
+                    Modifier
+                        .align(Alignment.Center)
+                        .padding(16.dp)
+                )
             }
         }
     }

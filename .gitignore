@@ -12,3 +12,5 @@ captures/
 *.jks
 *.keystore
 keystore.properties
+Nanote-v*.apk
+app/build/

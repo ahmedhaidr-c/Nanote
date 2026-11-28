@@ -60,6 +60,25 @@ class ZoomState {
         clamp()
     }
 
+    /** Zooms in/out around the viewport center. */
+    fun zoomCenter(zoomFactor: Float) {
+        val c = Offset(viewport.width / 2f, viewport.height / 2f)
+        zoomBy(zoomFactor, c)
+    }
+
+    /** Fits the content width into the viewport at the current scroll position. */
+    fun fitWidth() {
+        if (viewport == IntSize.Zero || contentW <= 0f) return
+        val target = viewport.width / contentW
+        val centerY = (viewport.height / 2f - offset.y) / scale
+        scale = target.coerceIn(fitScale * 0.75f, 12f)
+        offset = Offset(
+            (viewport.width - contentW * scale) / 2f,
+            viewport.height / 2f - centerY * scale
+        )
+        clamp()
+    }
+
     /** Centers content point [content] at screen point [screen]. */
     fun focusOn(content: Offset, screen: Offset, targetScale: Float? = null) {
         val newScale = targetScale?.coerceIn(fitScale * 0.75f, 12f) ?: scale

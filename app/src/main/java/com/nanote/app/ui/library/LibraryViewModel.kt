@@ -1,5 +1,6 @@
 package com.nanote.app.ui.library
 
+import android.graphics.Bitmap
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -7,6 +8,7 @@ import com.nanote.app.data.LibraryRepository
 import com.nanote.app.data.db.FolderEntity
 import com.nanote.app.data.db.NotebookEntity
 import com.nanote.app.domain.PageTemplate
+import com.nanote.app.pdf.PdfOps
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -14,6 +16,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.io.File
 import javax.inject.Inject
 
 enum class LibraryFilter { ALL, FAVORITES }
@@ -22,6 +25,8 @@ enum class LibrarySort { RECENT, CREATED, TITLE }
 data class LibraryUiState(
     val notebooks: List<NotebookEntity> = emptyList(),
     val folders: List<FolderEntity> = emptyList(),
+    /** number of notebooks per folder id */
+    val folderCounts: Map<String, Int> = emptyMap(),
     val query: String = "",
     val filter: LibraryFilter = LibraryFilter.ALL,
     val folderId: String? = null,
@@ -33,7 +38,10 @@ data class LibraryUiState(
 
 @HiltViewModel
 class LibraryViewModel @Inject constructor(
-    private val repo: LibraryRepository
+    private val repo: LibraryRepository,
+    private val noteStore: com.nanote.app.data.NoteStore,
+    private val pdfOps: PdfOps,
+    val thumbs: ThumbnailRenderer
 ) : ViewModel() {
 
     private val query = MutableStateFlow("")
@@ -71,6 +79,10 @@ class LibraryViewModel @Inject constructor(
         LibraryUiState(
             notebooks = sorted,
             folders = folders,
+            folderCounts = notebooks
+                .filter { it.folderId != null }
+                .groupBy { it.folderId!! }
+                .mapValues { (_, v) -> v.size },
             query = f.query,
             filter = f.filter,
             folderId = f.folderId,
@@ -127,4 +139,27 @@ class LibraryViewModel @Inject constructor(
     }
 
     fun duplicate(id: String) = viewModelScope.launch { repo.duplicateNotebook(id) }
+
+    /** Exports the notebook as a real PDF (pages + ink) for sharing. */
+    fun exportPdf(nb: NotebookEntity, outDir: File, onReady: (File?) -> Unit) =
+        viewModelScope.launch {
+            exporting.value = true
+            try {
+                val pages = repo.pages(nb.id)
+                val contents = noteStore.loadAll(nb.id, pages.map { it.id })
+                val file = pdfOps.exportNotebookPdf(
+                    nb.id,
+                    nb.title,
+                    pages,
+                    contents,
+                    repo.pdfFileFor(nb),
+                    outDir
+                )
+                onReady(file)
+            } catch (e: Exception) {
+                onReady(null)
+            } finally {
+                exporting.value = false
+            }
+        }
 }

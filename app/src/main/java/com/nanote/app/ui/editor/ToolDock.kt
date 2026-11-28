@@ -1,240 +1,1059 @@
-@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 
 package com.nanote.app.ui.editor
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.Brush
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Circle
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Colorize
+import androidx.compose.material.icons.rounded.Create
 import androidx.compose.material.icons.rounded.CropSquare
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Draw
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.FitScreen
 import androidx.compose.material.icons.rounded.Gesture
 import androidx.compose.material.icons.rounded.Highlight
 import androidx.compose.material.icons.rounded.HorizontalRule
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.PanTool
 import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.TrendingFlat
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.ZoomIn
+import androidx.compose.material.icons.rounded.ZoomOut
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.nanote.app.R
+import com.nanote.app.data.ToolSettings
+import com.nanote.app.domain.EraserMode
+import com.nanote.app.domain.InkPoint
+import com.nanote.app.domain.PenConfig
+import com.nanote.app.domain.PenPresetDto
+import com.nanote.app.domain.PenType
+import com.nanote.app.domain.StrokeDto
 import com.nanote.app.domain.Tool
+import com.nanote.app.ink.PagePainter
 import com.nanote.app.util.InkPalette
+import kotlin.math.sin
+
+// ---------------------------------------------------------------------------
+// Floating Notewise-style toolbar
+// ---------------------------------------------------------------------------
+
+/** ids of the customizable dock tools. */
+object DockTools {
+    const val PEN = "PEN"
+    const val HIGHLIGHTER = "HIGHLIGHTER"
+    const val ERASER = "ERASER"
+    const val LASSO = "LASSO"
+    const val TEXT = "TEXT"
+    const val SHAPE = "SHAPE"
+    const val IMAGE = "IMAGE"
+    val ALL = listOf(PEN, HIGHLIGHTER, ERASER, LASSO, TEXT, SHAPE, IMAGE)
+}
+
+private fun penTypeIcon(type: PenType): ImageVector = when (type) {
+    PenType.BALLPOINT -> Icons.Rounded.Edit
+    PenType.FOUNTAIN -> Icons.Rounded.Draw
+    PenType.PENCIL -> Icons.Rounded.Create
+    PenType.BRUSH -> Icons.Rounded.Brush
+}
+
+private fun penToolString(config: PenConfig): String = when (config.penType) {
+    PenType.BALLPOINT -> "PEN"
+    PenType.FOUNTAIN -> "PEN_FOUNTAIN"
+    PenType.PENCIL -> "PEN_PENCIL"
+    PenType.BRUSH -> "PEN_BRUSH"
+}
 
 @Composable
-fun ToolDock(
+fun FloatingToolbar(
     state: EditorUiState,
+    zoom: ZoomState,
+    onBack: () -> Unit,
+    onUndo: () -> Unit,
+    onRedo: () -> Unit,
     onSelectTool: (Tool) -> Unit,
-    onConfigChange: (Tool, Long, Float) -> Unit,
+    onConfigChange: (Tool, PenConfig) -> Unit,
+    onImage: () -> Unit,
+    onAddPage: () -> Unit,
+    onDeletePage: () -> Unit,
+    onTemplate: () -> Unit,
+    onRename: () -> Unit,
+    onExportPdf: () -> Unit,
+    onExportPng: () -> Unit,
+    onSaveAs: () -> Unit,
+    onSettings: () -> Unit,
+    onDeleteSelection: () -> Unit,
+    onClearSelection: () -> Unit,
+    onToggleFavoriteColor: (Long) -> Unit,
+    onSavePreset: (String) -> Unit,
+    onApplyPreset: (PenPresetDto) -> Unit,
+    onDeletePreset: (String) -> Unit,
+    onToolbarOrderChange: (List<String>) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val tool = state.tool
-    val penConfig = state.penConfigs[Tool.PEN]
-    val hlConfig = state.penConfigs[Tool.HIGHLIGHTER]
-    val eraserSize = state.penConfigs[Tool.ERASER]?.size ?: 14f
+    // Which tool's settings panel is open (null = collapsed).
+    var panelTool by remember { mutableStateOf<String?>(null) }
     var shapeMenuOpen by remember { mutableStateOf(false) }
+    var moreOpen by remember { mutableStateOf(false) }
+    var customizeOpen by remember { mutableStateOf(false) }
+    // Currently selected shape tool (kept across tool switches).
+    var lastShapeTool by remember {
+        mutableStateOf(Tool.SHAPE_RECT)
+    }
+    // Remembers last non-null panel so it can be re-opened by long-press on pen.
+    val currentTool = state.tool
 
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shadowElevation = 8.dp,
-        modifier = modifier.fillMaxWidth()
+    fun selectTool(t: Tool) {
+        panelTool = null
+        onSelectTool(t)
+    }
+
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = modifier
     ) {
-        Column {
-            // Config strip for the active tool
-            AnimatedVisibility(visible = tool == Tool.PEN || tool == Tool.HIGHLIGHTER) {
-                val isPen = tool == Tool.PEN
-                val config = if (isPen) penConfig else hlConfig
-                if (config != null) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 6.dp)
-                    ) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            val palette = if (isPen) InkPalette.penColors else InkPalette.highlighterColors
-                            palette.forEach { c ->
-                                val selected = config.color == c
-                                Box(
-                                    modifier = Modifier
-                                        .size(if (selected) 26.dp else 20.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(c))
-                                        .border(
-                                            width = if (selected) 2.5.dp else 0.dp,
-                                            color = if (selected) MaterialTheme.colorScheme.primary
-                                            else Color.Transparent,
-                                            shape = CircleShape
-                                        )
-                                        .clickable { onConfigChange(tool, c, config.size) },
-                                    contentAlignment = Alignment.Center
-                                ) {}
+        // Selection bar (only while lasso selection is active)
+        AnimatedVisibility(
+            visible = state.selection.isNotEmpty(),
+            enter = fadeIn() + slideInVertically { it / 2 },
+            exit = fadeOut() + slideOutVertically { it / 2 }
+        ) {
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                shape = RoundedCornerShape(20.dp),
+                shadowElevation = 6.dp
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(start = 16.dp, end = 6.dp, top = 4.dp, bottom = 4.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.selection_n, state.selection.size),
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                    ToolbarIconButton(
+                        icon = Icons.Rounded.Delete,
+                        contentDesc = stringResource(R.string.delete_selection),
+                        onClick = onDeleteSelection
+                    )
+                    ToolbarIconButton(
+                        icon = Icons.Rounded.Close,
+                        contentDesc = stringResource(R.string.deselect),
+                        onClick = onClearSelection
+                    )
+                }
+            }
+        }
+
+        // ---- Floating settings panels ----
+        val panelId = panelTool
+        AnimatedVisibility(
+            visible = panelId != null,
+            enter = fadeIn() + slideInVertically { it / 3 },
+            exit = fadeOut() + slideOutVertically { it / 3 }
+        ) {
+            when (panelId) {
+                DockTools.PEN -> {
+                    val cfg = state.penConfigs[Tool.PEN] ?: PenConfig()
+                    PenSettingsPanel(
+                        config = cfg,
+                        presets = state.penPresets,
+                        favoriteColors = state.favoriteColors,
+                        onChange = { onConfigChange(Tool.PEN, it) },
+                        onToggleFavorite = onToggleFavoriteColor,
+                        onSavePreset = onSavePreset,
+                        onApplyPreset = onApplyPreset,
+                        onDeletePreset = onDeletePreset,
+                        onClose = { panelTool = null }
+                    )
+                }
+                DockTools.HIGHLIGHTER -> {
+                    val cfg = state.penConfigs[Tool.HIGHLIGHTER] ?: PenConfig(0xFFFFE066, 16f)
+                    HighlighterSettingsPanel(
+                        config = cfg,
+                        onChange = { onConfigChange(Tool.HIGHLIGHTER, it) },
+                        onClose = { panelTool = null }
+                    )
+                }
+                DockTools.ERASER -> {
+                    val cfg = state.penConfigs[Tool.ERASER] ?: PenConfig(0xFF000000, 14f)
+                    EraserSettingsPanel(
+                        config = cfg,
+                        onChange = { onConfigChange(Tool.ERASER, it) },
+                        onClose = { panelTool = null }
+                    )
+                }
+            }
+        }
+
+        // ---- Main pill ----
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(26.dp),
+            shadowElevation = 12.dp,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier.padding(horizontal = 12.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp)
+            ) {
+                // Navigation group
+                ToolbarIconButton(
+                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDesc = stringResource(R.string.back),
+                    onClick = onBack
+                )
+                ToolbarIconButton(
+                    icon = Icons.Rounded.Remove,
+                    contentDesc = stringResource(R.string.undo),
+                    onClick = onUndo,
+                    enabled = state.canUndo
+                )
+                ToolbarIconButton(
+                    icon = Icons.Rounded.Add,
+                    contentDesc = stringResource(R.string.redo),
+                    onClick = onRedo,
+                    enabled = state.canRedo
+                )
+                ToolbarDivider()
+
+                // Customizable tool group
+                state.toolbarTools.forEach { id ->
+                    when (id) {
+                        DockTools.PEN -> {
+                            val cfg = state.penConfigs[Tool.PEN] ?: PenConfig()
+                            ToolbarToolButton(
+                                icon = penTypeIcon(cfg.penType),
+                                contentDesc = stringResource(R.string.pen),
+                                selected = currentTool == Tool.PEN,
+                                colorDot = cfg.color,
+                                onClick = {
+                                    if (currentTool == Tool.PEN) {
+                                        panelTool = if (panelTool == DockTools.PEN) null else DockTools.PEN
+                                    } else selectTool(Tool.PEN)
+                                },
+                                onLongClick = { panelTool = DockTools.PEN }
+                            )
+                        }
+                        DockTools.HIGHLIGHTER -> {
+                            val cfg = state.penConfigs[Tool.HIGHLIGHTER] ?: PenConfig(0xFFFFE066, 16f)
+                            ToolbarToolButton(
+                                icon = Icons.Rounded.Highlight,
+                                contentDesc = stringResource(R.string.highlighter),
+                                selected = currentTool == Tool.HIGHLIGHTER,
+                                colorDot = cfg.color,
+                                onClick = {
+                                    if (currentTool == Tool.HIGHLIGHTER) {
+                                        panelTool =
+                                            if (panelTool == DockTools.HIGHLIGHTER) null else DockTools.HIGHLIGHTER
+                                    } else selectTool(Tool.HIGHLIGHTER)
+                                },
+                                onLongClick = { panelTool = DockTools.HIGHLIGHTER }
+                            )
+                        }
+                        DockTools.ERASER -> ToolbarToolButton(
+                            icon = Icons.Rounded.AutoFixHigh,
+                            contentDesc = stringResource(R.string.eraser),
+                            selected = currentTool == Tool.ERASER,
+                            onClick = {
+                                if (currentTool == Tool.ERASER) {
+                                    panelTool = if (panelTool == DockTools.ERASER) null else DockTools.ERASER
+                                } else selectTool(Tool.ERASER)
+                            },
+                            onLongClick = { panelTool = DockTools.ERASER }
+                        )
+                        DockTools.LASSO -> ToolbarToolButton(
+                            icon = Icons.Rounded.Gesture,
+                            contentDesc = stringResource(R.string.lasso),
+                            selected = currentTool == Tool.LASSO,
+                            onClick = { selectTool(Tool.LASSO) }
+                        )
+                        DockTools.TEXT -> ToolbarToolButton(
+                            icon = Icons.Rounded.TextFields,
+                            contentDesc = stringResource(R.string.text_tool),
+                            selected = currentTool == Tool.TEXT,
+                            onClick = { selectTool(Tool.TEXT) }
+                        )
+                        DockTools.SHAPE -> {
+                            val shapeSelected = currentTool in listOf(
+                                Tool.SHAPE_LINE, Tool.SHAPE_RECT, Tool.SHAPE_CIRCLE, Tool.SHAPE_ARROW
+                            )
+                            val activeShape = when (currentTool) {
+                                Tool.SHAPE_LINE, Tool.SHAPE_RECT, Tool.SHAPE_CIRCLE, Tool.SHAPE_ARROW -> currentTool
+                                else -> lastShapeTool
+                            }
+                            Box {
+                                ToolbarToolButton(
+                                    icon = when (activeShape) {
+                                        Tool.SHAPE_LINE -> Icons.Rounded.Remove
+                                        Tool.SHAPE_CIRCLE -> Icons.Rounded.Circle
+                                        Tool.SHAPE_ARROW -> Icons.Rounded.TrendingFlat
+                                        else -> Icons.Rounded.CropSquare
+                                    },
+                                    contentDesc = stringResource(R.string.shapes),
+                                    selected = shapeSelected,
+                                    onClick = {
+                                        if (shapeSelected) shapeMenuOpen = true
+                                        else selectTool(lastShapeTool)
+                                    },
+                                    onLongClick = { shapeMenuOpen = true }
+                                )
+                                DropdownMenu(expanded = shapeMenuOpen, onDismissRequest = { shapeMenuOpen = false }) {
+                                    ShapeMenuItem(R.string.shape_line, Icons.Rounded.Remove, currentTool == Tool.SHAPE_LINE) {
+                                        shapeMenuOpen = false; lastShapeTool = Tool.SHAPE_LINE; selectTool(Tool.SHAPE_LINE)
+                                    }
+                                    ShapeMenuItem(R.string.shape_rect, Icons.Rounded.CropSquare, currentTool == Tool.SHAPE_RECT) {
+                                        shapeMenuOpen = false; lastShapeTool = Tool.SHAPE_RECT; selectTool(Tool.SHAPE_RECT)
+                                    }
+                                    ShapeMenuItem(R.string.shape_circle, Icons.Rounded.Circle, currentTool == Tool.SHAPE_CIRCLE) {
+                                        shapeMenuOpen = false; lastShapeTool = Tool.SHAPE_CIRCLE; selectTool(Tool.SHAPE_CIRCLE)
+                                    }
+                                    ShapeMenuItem(R.string.shape_arrow, Icons.Rounded.TrendingFlat, currentTool == Tool.SHAPE_ARROW) {
+                                        shapeMenuOpen = false; lastShapeTool = Tool.SHAPE_ARROW; selectTool(Tool.SHAPE_ARROW)
+                                    }
+                                }
                             }
                         }
+                        DockTools.IMAGE -> ToolbarIconButton(
+                            icon = Icons.Rounded.Image,
+                            contentDesc = stringResource(R.string.insert_image),
+                            onClick = onImage
+                        )
+                    }
+                }
+
+                ToolbarDivider()
+
+                // More tools
+                Box {
+                    ToolbarIconButton(
+                        icon = Icons.Rounded.MoreHoriz,
+                        contentDesc = stringResource(R.string.more_tools),
+                        onClick = { moreOpen = true }
+                    )
+                    DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.hand_tool)) },
+                            leadingIcon = { Icon(Icons.Rounded.PanTool, null) },
+                            trailingIcon = if (currentTool == Tool.HAND) {
+                                { Icon(Icons.Rounded.Check, null, Modifier.size(18.dp)) }
+                            } else null,
+                            onClick = { moreOpen = false; selectTool(Tool.HAND) }
+                        )
+                        HorizontalDivider()
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.zoom_in)) },
+                            leadingIcon = { Icon(Icons.Rounded.ZoomIn, null) },
+                            onClick = { moreOpen = false; zoom.zoomCenter(1.4f) }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.zoom_out)) },
+                            leadingIcon = { Icon(Icons.Rounded.ZoomOut, null) },
+                            onClick = { moreOpen = false; zoom.zoomCenter(1f / 1.4f) }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.fit_width)) },
+                            leadingIcon = { Icon(Icons.Rounded.FitScreen, null) },
+                            onClick = { moreOpen = false; zoom.fitWidth() }
+                        )
+                        HorizontalDivider()
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.add_page)) },
+                            leadingIcon = { Icon(Icons.Rounded.Add, null) },
+                            onClick = { moreOpen = false; onAddPage() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.delete_page)) },
+                            leadingIcon = { Icon(Icons.Rounded.Delete, null) },
+                            enabled = state.pages.size > 1,
+                            onClick = { moreOpen = false; onDeletePage() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.template)) },
+                            leadingIcon = { Icon(Icons.Rounded.HorizontalRule, null) },
+                            onClick = { moreOpen = false; onTemplate() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.insert_image)) },
+                            leadingIcon = { Icon(Icons.Rounded.Image, null) },
+                            onClick = { moreOpen = false; onImage() }
+                        )
+                        HorizontalDivider()
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.rename)) },
+                            onClick = { moreOpen = false; onRename() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.export_pdf)) },
+                            onClick = { moreOpen = false; onExportPdf() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.export_png)) },
+                            onClick = { moreOpen = false; onExportPng() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.save_as)) },
+                            onClick = { moreOpen = false; onSaveAs() }
+                        )
+                        HorizontalDivider()
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.customize_toolbar)) },
+                            leadingIcon = { Icon(Icons.Rounded.Tune, null) },
+                            onClick = { moreOpen = false; customizeOpen = true }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.settings)) },
+                            leadingIcon = { Icon(Icons.Rounded.Settings, null) },
+                            onClick = { moreOpen = false; onSettings() }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (customizeOpen) {
+        CustomizeToolbarSheet(
+            currentOrder = state.toolbarTools,
+            onSave = onToolbarOrderChange,
+            onDismiss = { customizeOpen = false }
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Building blocks
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun ToolbarDivider() {
+    Box(
+        Modifier
+            .width(1.dp)
+            .height(26.dp)
+            .clip(RoundedCornerShape(1.dp))
+            .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+    )
+}
+
+@Composable
+private fun ToolbarIconButton(
+    icon: ImageVector,
+    contentDesc: String,
+    onClick: () -> Unit,
+    enabled: Boolean = true
+) {
+    val tint = if (enabled) MaterialTheme.colorScheme.onSurfaceVariant
+    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(44.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+    ) {
+        Icon(icon, contentDescription = contentDesc, tint = tint, modifier = Modifier.size(22.dp))
+    }
+}
+
+@Composable
+private fun ToolbarToolButton(
+    icon: ImageVector,
+    contentDesc: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
+    colorDot: Long? = null
+) {
+    val bg = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent
+    val tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(44.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(bg)
+            .combinedClickableCompat(
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
+    ) {
+        Icon(icon, contentDescription = contentDesc, tint = tint, modifier = Modifier.size(22.dp))
+        if (colorDot != null) {
+            Box(
+                Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(6.dp)
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(Color(colorDot))
+                    .padding(0.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun Modifier.combinedClickableCompat(
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)?
+): Modifier {
+    return if (onLongClick != null) {
+        this.combinedClickable(onClick = onClick, onLongClick = onLongClick)
+    } else {
+        this.clickable(onClick = onClick)
+    }
+}
+
+@Composable
+private fun ShapeMenuItem(
+    labelRes: Int,
+    icon: ImageVector,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    DropdownMenuItem(
+        text = { Text(stringResource(labelRes)) },
+        leadingIcon = { Icon(icon, null) },
+        trailingIcon = if (selected) {
+            { Icon(Icons.Rounded.Check, null, Modifier.size(18.dp)) }
+        } else null,
+        onClick = onClick
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Settings panels
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun PanelSurface(content: @Composable () -> Unit) {
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(20.dp),
+        shadowElevation = 10.dp,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.padding(horizontal = 12.dp)
+    ) {
+        Box(Modifier.width(340.dp)) { content() }
+    }
+}
+
+@Composable
+private fun PanelHeader(title: String, onClose: () -> Unit) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        ToolbarIconButton(icon = Icons.Rounded.Close, contentDesc = "", onClick = onClose)
+    }
+}
+
+@Composable
+private fun PenSettingsPanel(
+    config: PenConfig,
+    presets: List<PenPresetDto>,
+    favoriteColors: List<Long>,
+    onChange: (PenConfig) -> Unit,
+    onToggleFavorite: (Long) -> Unit,
+    onSavePreset: (String) -> Unit,
+    onApplyPreset: (PenPresetDto) -> Unit,
+    onDeletePreset: (String) -> Unit,
+    onClose: () -> Unit
+) {
+    var colorPickerOpen by remember { mutableStateOf(false) }
+    var presetNameOpen by remember { mutableStateOf(false) }
+
+    PanelSurface {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+                .verticalScroll(rememberScrollState())
+        ) {
+            PanelHeader(title = stringResource(R.string.pen), onClose = onClose)
+
+            // Pen type
+            Text(
+                stringResource(R.string.pen_type),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                PenType.entries.forEach { type ->
+                    val selected = config.penType == type
+                    val label = stringResource(
+                        when (type) {
+                            PenType.BALLPOINT -> R.string.pen_ballpoint
+                            PenType.FOUNTAIN -> R.string.pen_fountain
+                            PenType.PENCIL -> R.string.pen_pencil
+                            PenType.BRUSH -> R.string.pen_brush
+                        }
+                    )
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(
+                                if (selected) MaterialTheme.colorScheme.primaryContainer
+                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                            )
+                            .clickable { onChange(config.copy(penType = type)) }
+                            .padding(vertical = 8.dp)
+                    ) {
+                        Icon(
+                            penTypeIcon(type),
+                            contentDescription = label,
+                            tint = if (selected) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            color = if (selected) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            // Colors
+            ColorRow(
+                colors = InkPalette.penColors,
+                selected = config.color,
+                onPick = { onChange(config.copy(color = it)) },
+                onCustom = { colorPickerOpen = true },
+                isFavorite = config.color in favoriteColors,
+                onToggleFavorite = { onToggleFavorite(config.color) }
+            )
+            if (favoriteColors.isNotEmpty()) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    favoriteColors.forEach { c ->
+                        ColorSwatch(
+                            color = c,
+                            selected = config.color == c,
+                            onClick = { onChange(config.copy(color = c)) }
+                        )
+                    }
+                }
+            }
+
+            // Width + live preview
+            StrokePreviewLabel(config = config, tool = penToolString(config), alpha = 255)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    stringResource(R.string.stroke_width),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Slider(
+                    value = config.size,
+                    onValueChange = { onChange(config.copy(size = it)) },
+                    valueRange = 0.5f..8f,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    "%.1f".format(config.size),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(0.8f, 1.6f, 2.4f, 4f, 6.5f).forEach { w ->
+                    WidthChip(
+                        label = "%.1f".format(w),
+                        selected = (config.size - w).let { it > -0.15f && it < 0.15f },
+                        onClick = { onChange(config.copy(size = w)) }
+                    )
+                }
+            }
+
+            // Presets
+            if (presets.isNotEmpty()) {
+                Text(
+                    stringResource(R.string.presets),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    presets.forEach { p ->
+                        val active = config.penType.name == p.penType &&
+                            config.color == p.color &&
+                            (config.size - p.size).let { it > -0.15f && it < 0.15f }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    if (active) MaterialTheme.colorScheme.primaryContainer
+                                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+                                )
+                                .clickable { onApplyPreset(p) }
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
                         ) {
-                            Text(
-                                "1pt",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            Box(
+                                Modifier
+                                    .size(14.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(p.color))
                             )
-                            Slider(
-                                value = config.size,
-                                onValueChange = { onConfigChange(tool, config.color, it) },
-                                valueRange = if (isPen) 0.5f..8f else 8f..36f,
+                            Text(
+                                p.name,
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
                             )
-                            Text(
-                                "36pt",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            Icon(
+                                Icons.Rounded.Close,
+                                contentDescription = stringResource(R.string.delete),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .clip(CircleShape)
+                                    .clickable { onDeletePreset(p.name) }
+                                    .padding(2.dp)
                             )
                         }
                     }
                 }
             }
-            AnimatedVisibility(visible = tool == Tool.ERASER) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp)
-                ) {
-                    Text(
-                        "6pt",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Slider(
-                        value = eraserSize,
-                        onValueChange = { onConfigChange(Tool.ERASER, 0xFF000000, it) },
-                        valueRange = 6f..40f,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Text(
-                        "40pt",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+            TextButton(onClick = { presetNameOpen = true }) {
+                Icon(Icons.Rounded.Add, contentDescription = null, Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(stringResource(R.string.save_preset))
+            }
+        }
+    }
+
+    if (colorPickerOpen) {
+        ColorPickerDialog(
+            initial = config.color,
+            onDismiss = { colorPickerOpen = false },
+            onPick = {
+                colorPickerOpen = false
+                onChange(config.copy(color = it))
+            }
+        )
+    }
+    if (presetNameOpen) {
+        NameInputDialog(
+            title = stringResource(R.string.save_preset),
+            label = stringResource(R.string.preset_name),
+            onDismiss = { presetNameOpen = false },
+            onConfirm = {
+                presetNameOpen = false
+                onSavePreset(it)
+            }
+        )
+    }
+}
+
+@Composable
+private fun HighlighterSettingsPanel(
+    config: PenConfig,
+    onChange: (PenConfig) -> Unit,
+    onClose: () -> Unit
+) {
+    var colorPickerOpen by remember { mutableStateOf(false) }
+    PanelSurface {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+                .verticalScroll(rememberScrollState())
+        ) {
+            PanelHeader(title = stringResource(R.string.highlighter), onClose = onClose)
+
+            ColorRow(
+                colors = InkPalette.highlighterColors,
+                selected = config.color,
+                onPick = { onChange(config.copy(color = it)) },
+                onCustom = { colorPickerOpen = true }
+            )
+
+            StrokePreviewLabel(config = config, tool = "HIGHLIGHTER", alpha = (config.opacity * 255).toInt())
+
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    stringResource(R.string.stroke_width),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Slider(
+                    value = config.size,
+                    onValueChange = { onChange(config.copy(size = it)) },
+                    valueRange = 8f..36f,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    "%.0f".format(config.size),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(8f, 16f, 24f, 36f).forEach { w ->
+                    WidthChip(
+                        label = "%.0f".format(w),
+                        selected = (config.size - w).let { it > -0.6f && it < 0.6f },
+                        onClick = { onChange(config.copy(size = w)) }
                     )
                 }
             }
 
-            // Tools row
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                ToolButton(
-                    icon = Icons.Rounded.Draw,
-                    label = stringResource(R.string.pen),
-                    selected = tool == Tool.PEN,
-                    onClick = { onSelectTool(Tool.PEN) }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    stringResource(R.string.opacity),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                ToolButton(
-                    icon = Icons.Rounded.Highlight,
-                    label = stringResource(R.string.highlighter),
-                    selected = tool == Tool.HIGHLIGHTER,
-                    onClick = { onSelectTool(Tool.HIGHLIGHTER) }
+                Slider(
+                    value = config.opacity,
+                    onValueChange = { onChange(config.copy(opacity = it)) },
+                    valueRange = 0.15f..1f,
+                    modifier = Modifier.weight(1f)
                 )
-                ToolButton(
-                    icon = Icons.Rounded.AutoFixHigh,
-                    label = stringResource(R.string.eraser),
-                    selected = tool == Tool.ERASER,
-                    onClick = { onSelectTool(Tool.ERASER) }
+                Text(
+                    "%d%%".format((config.opacity * 100).toInt()),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary
                 )
-                ToolButton(
-                    icon = Icons.Rounded.TextFields,
-                    label = stringResource(R.string.text_tool),
-                    selected = tool == Tool.TEXT,
-                    onClick = { onSelectTool(Tool.TEXT) }
-                )
-                // shapes button with chooser
-                val shapeSelected = tool in listOf(
-                    Tool.SHAPE_LINE, Tool.SHAPE_RECT, Tool.SHAPE_CIRCLE, Tool.SHAPE_ARROW
-                )
-                Box {
-                    ToolButton(
-                        icon = when (tool) {
-                            Tool.SHAPE_LINE -> Icons.Rounded.Remove
-                            Tool.SHAPE_RECT -> Icons.Rounded.CropSquare
-                            Tool.SHAPE_CIRCLE -> Icons.Rounded.Circle
-                            Tool.SHAPE_ARROW -> Icons.Rounded.TrendingFlat
-                            else -> Icons.Rounded.HorizontalRule
-                        },
-                        label = stringResource(R.string.shapes),
-                        selected = shapeSelected,
-                        onClick = { shapeMenuOpen = true }
+            }
+        }
+    }
+    if (colorPickerOpen) {
+        ColorPickerDialog(
+            initial = config.color,
+            onDismiss = { colorPickerOpen = false },
+            onPick = {
+                colorPickerOpen = false
+                onChange(config.copy(color = it))
+            }
+        )
+    }
+}
+
+@Composable
+private fun EraserSettingsPanel(
+    config: PenConfig,
+    onChange: (PenConfig) -> Unit,
+    onClose: () -> Unit
+) {
+    PanelSurface {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+        ) {
+            PanelHeader(title = stringResource(R.string.eraser), onClose = onClose)
+
+            Text(
+                stringResource(R.string.eraser_mode),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                EraserMode.entries.forEach { mode ->
+                    val selected = config.eraserMode == mode
+                    val label = stringResource(
+                        if (mode == EraserMode.STROKE) R.string.stroke_eraser else R.string.precise_eraser
                     )
-                    DropdownMenu(
-                        expanded = shapeMenuOpen,
-                        onDismissRequest = { shapeMenuOpen = false }
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(
+                                if (selected) MaterialTheme.colorScheme.primaryContainer
+                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                            )
+                            .clickable { onChange(config.copy(eraserMode = mode)) }
+                            .padding(vertical = 10.dp)
                     ) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.shape_line)) },
-                            leadingIcon = { Icon(Icons.Rounded.Remove, null) },
-                            onClick = { shapeMenuOpen = false; onSelectTool(Tool.SHAPE_LINE) }
+                        Icon(
+                            if (mode == EraserMode.STROKE) Icons.Rounded.AutoFixHigh else Icons.Rounded.Create,
+                            contentDescription = label,
+                            tint = if (selected) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
                         )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.shape_rect)) },
-                            leadingIcon = { Icon(Icons.Rounded.CropSquare, null) },
-                            onClick = { shapeMenuOpen = false; onSelectTool(Tool.SHAPE_RECT) }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.shape_circle)) },
-                            leadingIcon = { Icon(Icons.Rounded.Circle, null) },
-                            onClick = { shapeMenuOpen = false; onSelectTool(Tool.SHAPE_CIRCLE) }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.shape_arrow)) },
-                            leadingIcon = { Icon(Icons.Rounded.TrendingFlat, null) },
-                            onClick = { shapeMenuOpen = false; onSelectTool(Tool.SHAPE_ARROW) }
+                        Text(
+                            label,
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 2,
+                            color = if (selected) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
-                ToolButton(
-                    icon = Icons.Rounded.Gesture,
-                    label = stringResource(R.string.lasso),
-                    selected = tool == Tool.LASSO,
-                    onClick = { onSelectTool(Tool.LASSO) }
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    stringResource(R.string.size),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Slider(
+                    value = config.size,
+                    onValueChange = { onChange(config.copy(size = it)) },
+                    valueRange = 6f..40f,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    "%.0f".format(config.size),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(6f, 14f, 24f, 40f).forEach { w ->
+                    WidthChip(
+                        label = "%.0f".format(w),
+                        selected = (config.size - w).let { it > -0.6f && it < 0.6f },
+                        onClick = { onChange(config.copy(size = w)) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Small shared pieces
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun ColorRow(
+    colors: List<Long>,
+    selected: Long,
+    onPick: (Long) -> Unit,
+    onCustom: () -> Unit,
+    isFavorite: Boolean? = null,
+    onToggleFavorite: (() -> Unit)? = null
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        colors.take(9).forEach { c ->
+            ColorSwatch(color = c, selected = selected == c, onClick = { onPick(c) })
+        }
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(26.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .clickable(onClick = onCustom)
+        ) {
+            Icon(
+                Icons.Rounded.Colorize,
+                contentDescription = stringResource(R.string.color_picker),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(15.dp)
+            )
+        }
+        if (onToggleFavorite != null) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(26.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onToggleFavorite)
+            ) {
+                Icon(
+                    if (isFavorite == true) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                    contentDescription = stringResource(R.string.favorite_color),
+                    tint = if (isFavorite == true) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp)
                 )
             }
         }
@@ -242,36 +1061,378 @@ fun ToolDock(
 }
 
 @Composable
-private fun ToolButton(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit
-) {
-    val bg = if (selected) {
-        MaterialTheme.colorScheme.primaryContainer
-    } else {
-        androidx.compose.ui.graphics.Color.Transparent
-    }
-    val tint = if (selected) {
-        MaterialTheme.colorScheme.onPrimaryContainer
-    } else {
-        MaterialTheme.colorScheme.onSurfaceVariant
-    }
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
+private fun ColorSwatch(color: Long, selected: Boolean, onClick: () -> Unit) {
+    Box(
+        contentAlignment = Alignment.Center,
         modifier = Modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(bg)
+            .size(26.dp)
+            .clip(CircleShape)
+            .background(Color(color))
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp)
     ) {
-        Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(22.dp))
+        if (selected) {
+            Box(
+                Modifier
+                    .size(12.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (color == 0xFFFFFFFFL || color == 0L) Color.Black else Color.White
+                    )
+            )
+        }
+    }
+}
+
+@Composable
+private fun WidthChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(
+                if (selected) MaterialTheme.colorScheme.primaryContainer
+                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+    ) {
         Text(
-            text = label,
+            label,
             style = MaterialTheme.typography.labelMedium,
-            color = tint,
-            maxLines = 1
+            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
         )
+    }
+}
+
+/** Live ink preview drawn with the real page painter. */
+@Composable
+private fun StrokePreviewLabel(config: PenConfig, tool: String, alpha: Int) {
+    Canvas(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(44.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+    ) {
+        drawIntoCanvas { c ->
+            val w = size.width
+            val h = size.height
+            val pts = ArrayList<InkPoint>(49)
+            for (i in 0..48) {
+                val t = i / 48f
+                val x = w * 0.07f + w * 0.86f * t
+                val wave = sin(t * Math.PI.toFloat() * 2f)
+                val y = h * 0.52f + wave * h * 0.28f
+                val pressure = 0.25f + 0.75f * (0.5f + 0.5f * sin(t * Math.PI.toFloat()))
+                pts.add(InkPoint(x, y, pressure, 0))
+            }
+            val scaleFactor = size.width / 170f
+            PagePainter.drawStroke(
+                c.nativeCanvas,
+                StrokeDto(
+                    id = "preview",
+                    tool = tool,
+                    color = config.color,
+                    size = config.size * scaleFactor,
+                    alpha = if (alpha in 1..254) alpha else 255,
+                    points = pts
+                )
+            )
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Dialogs
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun ColorPickerDialog(
+    initial: Long,
+    onDismiss: () -> Unit,
+    onPick: (Long) -> Unit
+) {
+    var r by remember { mutableIntStateOf(((initial shr 16) and 0xFF).toInt()) }
+    var g by remember { mutableIntStateOf(((initial shr 8) and 0xFF).toInt()) }
+    var b by remember { mutableIntStateOf((initial and 0xFF).toInt()) }
+
+    fun pack(): Long = (0xFFL shl 24) or (r.toLong() shl 16) or (g.toLong() shl 8) or b.toLong()
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.color_picker)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(pack()))
+                )
+                val rows: List<Triple<String, Int, (Int) -> Unit>> = listOf(
+                    Triple(stringResource(R.string.color_red), r) { r = it },
+                    Triple(stringResource(R.string.color_green), g) { g = it },
+                    Triple(stringResource(R.string.color_blue), b) { b = it }
+                )
+                rows.forEach { (label, value, setter) ->
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(label, Modifier.width(28.dp), style = MaterialTheme.typography.labelMedium)
+                        Slider(
+                            value = value.toFloat(),
+                            onValueChange = { setter(it.toInt()) },
+                            valueRange = 0f..255f,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onPick(pack()) }) { Text(stringResource(R.string.ok)) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
+        }
+    )
+}
+
+@Composable
+private fun NameInputDialog(
+    title: String,
+    label: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit
+) {
+    var value by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            OutlinedTextField(
+                value = value,
+                onValueChange = { value = it },
+                label = { Text(label) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(value.trim()) }) { Text(stringResource(R.string.save)) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
+        }
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Toolbar customization (drag reorder + visibility + reset)
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun dockToolLabel(id: String): String = stringResource(
+    when (id) {
+        DockTools.PEN -> R.string.pen
+        DockTools.HIGHLIGHTER -> R.string.highlighter
+        DockTools.ERASER -> R.string.eraser
+        DockTools.LASSO -> R.string.lasso
+        DockTools.TEXT -> R.string.text_tool
+        DockTools.SHAPE -> R.string.shapes
+        DockTools.IMAGE -> R.string.insert_image
+        else -> R.string.more_tools
+    }
+)
+
+private fun dockToolIcon(id: String): ImageVector = when (id) {
+    DockTools.PEN -> Icons.Rounded.Edit
+    DockTools.HIGHLIGHTER -> Icons.Rounded.Highlight
+    DockTools.ERASER -> Icons.Rounded.AutoFixHigh
+    DockTools.LASSO -> Icons.Rounded.Gesture
+    DockTools.TEXT -> Icons.Rounded.TextFields
+    DockTools.SHAPE -> Icons.Rounded.CropSquare
+    DockTools.IMAGE -> Icons.Rounded.Image
+    else -> Icons.Rounded.MoreHoriz
+}
+
+@Composable
+private fun CustomizeToolbarSheet(
+    currentOrder: List<String>,
+    onSave: (List<String>) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val order = remember { mutableStateListOf<String>().apply { addAll(currentOrder) } }
+    val hidden = DockTools.ALL.filter { it !in order }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                stringResource(R.string.customize_toolbar),
+                style = MaterialTheme.typography.titleLarge
+            )
+            Text(
+                stringResource(R.string.customize_toolbar_hint),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(4.dp))
+
+            order.forEach { id ->
+                ReorderableToolRow(
+                    id = id,
+                    order = order,
+                    onMove = { from, to ->
+                        val item = order.removeAt(from)
+                        order.add(to, item)
+                        onSave(order.toList())
+                    },
+                    trailing = {
+                        Icon(
+                            Icons.Rounded.Close,
+                            contentDescription = stringResource(R.string.remove_tool),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier
+                                .size(20.dp)
+                                .clip(CircleShape)
+                                .clickable {
+                                    order.remove(id)
+                                    onSave(order.toList())
+                                }
+                                .padding(3.dp)
+                        )
+                    }
+                )
+            }
+
+            if (hidden.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    stringResource(R.string.hidden_tools),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                hidden.forEach { id ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
+                            .clickable {
+                                order.add(id)
+                                onSave(order.toList())
+                            }
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        Icon(
+                            dockToolIcon(id),
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            dockToolLabel(id),
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Icon(
+                            Icons.Rounded.Add,
+                            contentDescription = stringResource(R.string.add_tool),
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = {
+                    order.clear()
+                    order.addAll(ToolSettings.DEFAULT_TOOLBAR)
+                    onSave(order.toList())
+                }) { Text(stringResource(R.string.reset_toolbar)) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReorderableToolRow(
+    id: String,
+    order: SnapshotStateList<String>,
+    onMove: (Int, Int) -> Unit,
+    trailing: @Composable () -> Unit
+) {
+    var elevated by remember { mutableStateOf(false) }
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = if (elevated) MaterialTheme.colorScheme.primaryContainer
+        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+        ) {
+            Icon(
+                Icons.Rounded.Tune,
+                contentDescription = stringResource(R.string.drag_handle),
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                    .size(22.dp)
+                    .pointerInput(id) {
+                        var acc = 0f
+                        val rowH = 48.dp.toPx()
+                        detectDragGesturesAfterLongPress(
+                            onDragStart = { elevated = true },
+                            onDragEnd = { elevated = false },
+                            onDragCancel = { elevated = false },
+                            onDrag = { change, amount ->
+                                change.consume()
+                                acc += amount.y
+                                while (acc >= rowH * 0.85f) {
+                                    val idx = order.indexOf(id)
+                                    if (idx < order.size - 1) {
+                                        onMove(idx, idx + 1)
+                                        acc -= rowH * 0.85f
+                                    } else break
+                                }
+                                while (acc <= -rowH * 0.85f) {
+                                    val idx = order.indexOf(id)
+                                    if (idx > 0) {
+                                        onMove(idx, idx - 1)
+                                        acc += rowH * 0.85f
+                                    } else break
+                                }
+                            }
+                        )
+                    }
+            )
+            Icon(
+                dockToolIcon(id),
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp)
+            )
+            Text(
+                dockToolLabel(id),
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.weight(1f)
+            )
+            trailing()
+        }
     }
 }

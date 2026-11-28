@@ -15,66 +15,68 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
-// ---- Nanote brand palette (blue gradients) ----
-val Brand700 = Color(0xFF0B3A8F)
-val Brand600 = Color(0xFF1E63E0)
-val Brand500 = Color(0xFF3D7BF0)
-val Brand400 = Color(0xFF6B9BF7)
-val Brand100 = Color(0xFFDCE9FD)
-val Brand50 = Color(0xFFF0F5FE)
+// ---- Nanote brand palette (Notewise-inspired blue identity) ----
+// Light: Primary #2563EB, Container #DBEAFE, Surface #FFFFFF, Border #E2E8F0, BG #F8FAFC
+// Dark:  Primary #3B82F6, Surface #1E293B, BG #0F172A, Border #334155
+val Brand800 = Color(0xFF1D4ED8)
+val Brand700 = Color(0xFF2563EB)
+val Brand600 = Color(0xFF3B82F6)
+val Brand500 = Color(0xFF60A5FA)
+val Brand100 = Color(0xFFDBEAFE)
+val Brand50 = Color(0xFFEFF6FF)
 
 private val LightScheme = lightColorScheme(
-    primary = Brand600,
+    primary = Brand700,          // #2563EB
     onPrimary = Color.White,
-    primaryContainer = Brand100,
-    onPrimaryContainer = Color(0xFF0A2E66),
-    secondary = Color(0xFF565E71),
+    primaryContainer = Brand100, // #DBEAFE
+    onPrimaryContainer = Color(0xFF1E40AF),
+    secondary = Color(0xFF0F172A),
     onSecondary = Color.White,
-    secondaryContainer = Color(0xFFDAE2F9),
-    onSecondaryContainer = Color(0xFF131C2B),
-    tertiary = Color(0xFF00696E),
+    secondaryContainer = Color(0xFFE2E8F0),
+    onSecondaryContainer = Color(0xFF1E293B),
+    tertiary = Color(0xFF0E7490),
     onTertiary = Color.White,
-    tertiaryContainer = Color(0xFF9CF1F6),
-    onTertiaryContainer = Color(0xFF002022),
-    background = Color(0xFFF8FAFD),
-    onBackground = Color(0xFF191C20),
+    tertiaryContainer = Color(0xFFCFFAFE),
+    onTertiaryContainer = Color(0xFF083344),
+    background = Color(0xFFF8FAFC),
+    onBackground = Color(0xFF0F172A),
     surface = Color(0xFFFFFFFF),
-    onSurface = Color(0xFF191C20),
-    surfaceVariant = Color(0xFFEEF2F7),
-    onSurfaceVariant = Color(0xFF43474E),
-    outline = Color(0xFF73777F),
-    outlineVariant = Color(0xFFC3C6CF),
-    error = Color(0xFFBA1A1A),
+    onSurface = Color(0xFF0F172A),
+    surfaceVariant = Color(0xFFF1F5F9),
+    onSurfaceVariant = Color(0xFF64748B),
+    outline = Color(0xFF94A3B8),
+    outlineVariant = Color(0xFFE2E8F0),
+    error = Color(0xFFDC2626),
     onError = Color.White,
-    errorContainer = Color(0xFFFFDAD6),
-    onErrorContainer = Color(0xFF410002)
+    errorContainer = Color(0xFFFEE2E2),
+    onErrorContainer = Color(0xFF7F1D1D)
 )
 
 private val DarkScheme = darkColorScheme(
-    primary = Color(0xFF9DC1FF),
-    onPrimary = Color(0xFF00305F),
-    primaryContainer = Color(0xFF1A4786),
-    onPrimaryContainer = Color(0xFFDCE9FD),
-    secondary = Color(0xFFBEC6DC),
-    onSecondary = Color(0xFF283141),
-    secondaryContainer = Color(0xFF3E4759),
-    onSecondaryContainer = Color(0xFFDAE2F9),
-    tertiary = Color(0xFF80D4DA),
-    onTertiary = Color(0xFF003739),
-    tertiaryContainer = Color(0xFF004F53),
-    onTertiaryContainer = Color(0xFF9CF1F6),
-    background = Color(0xFF10141B),
-    onBackground = Color(0xFFE1E2E8),
-    surface = Color(0xFF161B24),
-    onSurface = Color(0xFFE1E2E8),
-    surfaceVariant = Color(0xFF232A36),
-    onSurfaceVariant = Color(0xFFC3C6CF),
-    outline = Color(0xFF8D9199),
-    outlineVariant = Color(0xFF43474E),
-    error = Color(0xFFFFB4AB),
-    onError = Color(0xFF690005),
-    errorContainer = Color(0xFF93000A),
-    onErrorContainer = Color(0xFFFFDAD6)
+    primary = Brand600,          // #3B82F6
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFF1E3A8A),
+    onPrimaryContainer = Brand100,
+    secondary = Color(0xFFCBD5E1),
+    onSecondary = Color(0xFF1E293B),
+    secondaryContainer = Color(0xFF334155),
+    onSecondaryContainer = Color(0xFFE2E8F0),
+    tertiary = Color(0xFF22D3EE),
+    onTertiary = Color(0xFF083344),
+    tertiaryContainer = Color(0xFF155E75),
+    onTertiaryContainer = Color(0xFFCFFAFE),
+    background = Color(0xFF0F172A),
+    onBackground = Color(0xFFF8FAFC),
+    surface = Color(0xFF1E293B),
+    onSurface = Color(0xFFF8FAFC),
+    surfaceVariant = Color(0xFF263449),
+    onSurfaceVariant = Color(0xFF94A3B8),
+    outline = Color(0xFF64748B),
+    outlineVariant = Color(0xFF334155),
+    error = Color(0xFFF87171),
+    onError = Color(0xFF450A0A),
+    errorContainer = Color(0xFF7F1D1D),
+    onErrorContainer = Color(0xFFFEE2E2)
 )
 
 val NanoteTypography = Typography(
