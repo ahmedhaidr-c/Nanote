@@ -93,3 +93,34 @@ learned during development.
 ## License
 
 MIT
+
+---
+
+## v1.1.0 — Blue Edition
+
+### Fixed
+- **Ink coordinate fix**: strokes now land exactly under the pen tip on every page.
+  Previously ink was shifted down by the page offset and became invisible on later
+  PDF pages (clipped outside the page picture).
+
+### Editor
+- New **floating toolbar** (Notewise-style) with navigation, writing, selection,
+  insert and "more tools" groups.
+- **4 pen engines**: Ballpoint, Fountain, Pencil, Brush — each with its own
+  pressure response and rendering.
+- Floating settings panels with live stroke preview: pen type, colors, custom
+  color picker, favorite colors, width presets, pen presets (persisted).
+- Highlighter opacity control; **stroke eraser** and **precise eraser** (cuts
+  only the touched segment, fully undoable).
+- Toolbar customization: long-press drag reorder, add/remove tools, reset — saved
+  across sessions.
+- Hand (pan) tool, zoom in/out, fit width.
+
+### Home
+- Complete redesign with the new blue identity, bottom navigation
+  (navigation rail on tablets), welcome section, create menu.
+- **Real first-page thumbnails** on note cards.
+- Grid/List views, folders with file counts, live search with clear button.
+- Long-press context menu: open / rename / duplicate / move to folder /
+  favorite / share as PDF / delete.
+- Redesigned empty states with call-to-action buttons.
