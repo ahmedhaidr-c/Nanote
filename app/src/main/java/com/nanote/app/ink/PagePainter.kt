@@ -6,6 +6,8 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Picture
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
 import android.graphics.RectF
 import android.text.Layout
 import android.text.StaticLayout
@@ -15,6 +17,8 @@ import com.nanote.app.domain.PageContentDto
 import com.nanote.app.domain.PageTemplate
 import com.nanote.app.domain.StrokeDto
 import com.nanote.app.domain.TextDto
+import com.nanote.app.ink.ShapeGeometry
+import com.nanote.app.domain.InkTool
 
 /**
  * Paints a page (template + ink + texts + images) onto an android.graphics
@@ -63,6 +67,13 @@ object PagePainter {
 
     private val textPaint = TextPaint(TextPaint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK }
 
+    private val fillShapePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        strokeJoin = Paint.Join.ROUND
+    }
+
+    private val layerPaint = Paint()
+
     fun drawTemplate(canvas: Canvas, page: PageEntity) {
         val w = page.width
         val h = page.height
@@ -105,10 +116,20 @@ object PagePainter {
         }
     }
 
+    /**
+     * Draws the ink layer: images, highlighters (as flat marker layers),
+     * pen strokes, shape outlines and text elements.
+     *
+     * @param multiplyHighlighter when true highlighter layers are composited with
+     * MULTIPLY blending, exactly like a real marker: the ink tints the paper but
+     * never hides the text underneath, and overlapping strokes of the same color
+     * keep a single, constant density.
+     */
     fun drawInkOnly(
         canvas: Canvas,
         content: PageContentDto,
-        imageLoader: (String) -> Bitmap?
+        imageLoader: (String) -> Bitmap?,
+        multiplyHighlighter: Boolean = true
     ) {
         content.images.forEach { img ->
             val bmp = imageLoader(img.path)
@@ -120,7 +141,36 @@ object PagePainter {
                 )
             }
         }
-        content.strokes.forEach { drawStroke(canvas, it) }
+        val highlighters = content.strokes.filter { it.tool == InkTool.HIGHLIGHTER }
+        if (highlighters.isNotEmpty()) {
+            // One layer per (color, opacity) group: inside the layer the strokes
+            // are painted fully opaque, so self-overlaps never stack, and the
+            // layer's alpha is applied exactly once when it is composited.
+            highlighters
+                .groupBy { it.color to highlighterAlpha(it) }
+                .forEach { (key, strokes) ->
+                    layerPaint.reset()
+                    layerPaint.alpha = key.second
+                    if (multiplyHighlighter) {
+                        layerPaint.xfermode = PorterDuffXfermode(PorterDuff.Mode.MULTIPLY)
+                    }
+                    val sc = canvas.saveLayer(null, layerPaint)
+                    strokePaint.color = key.first.toInt()
+                    strokePaint.alpha = 255
+                    strokePaint.xfermode = null
+                    strokes.forEach { drawHighlighterPath(canvas, it) }
+                    canvas.restoreToCount(sc)
+                }
+        }
+        // Filled shape interiors first, then everything else on top.
+        content.strokes.filter { it.isShapeFill }.forEach { drawShapeFill(canvas, it) }
+        content.strokes.forEach { stroke ->
+            when {
+                stroke.tool == InkTool.HIGHLIGHTER -> Unit
+                stroke.isShapeFill -> Unit
+                else -> drawStroke(canvas, stroke)
+            }
+        }
         content.texts.forEach { drawText(canvas, it) }
     }
 
@@ -128,25 +178,51 @@ object PagePainter {
         canvas: Canvas,
         page: PageEntity,
         content: PageContentDto,
-        imageLoader: (String) -> Bitmap?
+        imageLoader: (String) -> Bitmap?,
+        multiplyHighlighter: Boolean = true
     ) {
         drawTemplate(canvas, page)
-        drawInkOnly(canvas, content, imageLoader)
+        drawInkOnly(canvas, content, imageLoader, multiplyHighlighter)
+    }
+
+    private fun highlighterAlpha(stroke: StrokeDto): Int =
+        if (stroke.alpha in 1..254) stroke.alpha else LEGACY_HIGHLIGHTER_ALPHA
+
+    /** Opaque flat-marker path (no blending of its own; the layer handles alpha). */
+    private fun drawHighlighterPath(canvas: Canvas, stroke: StrokeDto) {
+        if (stroke.points.isEmpty()) return
+        strokePaint.strokeCap = Paint.Cap.SQUARE
+        strokePaint.strokeJoin = Paint.Join.ROUND
+        strokePaint.strokeWidth = stroke.size
+        val path = Path()
+        InkGeometry.smoothPath(stroke.points, path)
+        canvas.drawPath(path, strokePaint)
     }
 
     fun drawStroke(canvas: Canvas, stroke: StrokeDto) {
         if (stroke.points.isEmpty()) return
         strokePaint.color = stroke.color.toInt()
+        strokePaint.xfermode = null
         when (stroke.tool) {
-            "HIGHLIGHTER" -> {
-                // Flat marker: constant width, stored opacity, square caps for
-                // continuous coverage when scribbling over text.
-                strokePaint.strokeCap = Paint.Cap.SQUARE
+            InkTool.HIGHLIGHTER -> {
+                // Live highlighter: own layer so the stroke being drawn right now
+                // behaves exactly like the committed ones (no density stacking).
+                layerPaint.reset()
+                layerPaint.alpha = highlighterAlpha(stroke)
+                layerPaint.xfermode = PorterDuffXfermode(PorterDuff.Mode.MULTIPLY)
+                val sc = canvas.saveLayer(null, layerPaint)
+                strokePaint.alpha = 255
+                drawHighlighterPath(canvas, stroke)
+                canvas.restoreToCount(sc)
+            }
+            InkTool.SHAPE -> {
+                // Constant-width opaque outline of a geometric shape.
+                strokePaint.strokeCap = Paint.Cap.ROUND
                 strokePaint.strokeJoin = Paint.Join.ROUND
-                strokePaint.alpha = if (stroke.alpha in 1..254) stroke.alpha else LEGACY_HIGHLIGHTER_ALPHA
+                strokePaint.alpha = 255
                 strokePaint.strokeWidth = stroke.size
                 val path = Path()
-                InkGeometry.smoothPath(stroke.points, path)
+                ShapeGeometry.appendPolyline(stroke.points, path, close = false)
                 canvas.drawPath(path, strokePaint)
             }
             "PEN_FOUNTAIN", "PEN_BRUSH", "PEN_PENCIL" -> drawVariableStroke(canvas, stroke)
@@ -161,6 +237,16 @@ object PagePainter {
                 canvas.drawPath(path, strokePaint)
             }
         }
+    }
+
+    /** Translucent interior polygon of a geometric shape. */
+    fun drawShapeFill(canvas: Canvas, stroke: StrokeDto) {
+        if (stroke.points.size < 3) return
+        fillShapePaint.color = stroke.color.toInt()
+        fillShapePaint.alpha = if (stroke.alpha in 1..255) stroke.alpha else 90
+        val path = Path()
+        ShapeGeometry.appendPolyline(stroke.points, path, close = true)
+        canvas.drawPath(path, fillShapePaint)
     }
 
     /**
@@ -209,11 +295,23 @@ object PagePainter {
         val path = Path()
         InkGeometry.smoothPath(stroke.points, path)
         strokePaint.color = stroke.color.toInt()
-        strokePaint.strokeCap = if (stroke.tool == "HIGHLIGHTER") Paint.Cap.SQUARE else Paint.Cap.ROUND
+        strokePaint.strokeCap = if (stroke.tool == InkTool.HIGHLIGHTER) Paint.Cap.SQUARE else Paint.Cap.ROUND
         strokePaint.strokeJoin = Paint.Join.ROUND
+        strokePaint.xfermode = null
         strokePaint.alpha = if (stroke.alpha in 1..254) stroke.alpha else 255
         strokePaint.strokeWidth = stroke.size
-        canvas.drawPath(path, strokePaint)
+        if (stroke.tool == InkTool.HIGHLIGHTER) {
+            // same marker look as on the page
+            layerPaint.reset()
+            layerPaint.alpha = strokePaint.alpha
+            layerPaint.xfermode = PorterDuffXfermode(PorterDuff.Mode.MULTIPLY)
+            val sc = canvas.saveLayer(null, layerPaint)
+            strokePaint.alpha = 255
+            canvas.drawPath(path, strokePaint)
+            canvas.restoreToCount(sc)
+        } else {
+            canvas.drawPath(path, strokePaint)
+        }
     }
 
     fun drawText(canvas: Canvas, t: TextDto) {

@@ -22,8 +22,13 @@ import javax.inject.Inject
 enum class LibraryFilter { ALL, FAVORITES }
 enum class LibrarySort { RECENT, CREATED, TITLE }
 
+/** Bottom navigation destinations of the library. */
+enum class LibraryTab { HOME, FAVORITES, BIN }
+
 data class LibraryUiState(
     val notebooks: List<NotebookEntity> = emptyList(),
+    /** Notebooks sitting in the bin (soft-deleted, recoverable). */
+    val deleted: List<NotebookEntity> = emptyList(),
     val folders: List<FolderEntity> = emptyList(),
     /** number of notebooks per folder id */
     val folderCounts: Map<String, Int> = emptyMap(),
@@ -60,11 +65,11 @@ class LibraryViewModel @Inject constructor(
 
     val state: StateFlow<LibraryUiState> = combine(
         repo.observeNotebooks(),
+        repo.observeDeleted(),
         repo.observeFolders(),
         combine(query, filter, folderId, sort) { q, f, fid, s -> Filters(q, f, fid, s) },
-        importing,
-        exporting
-    ) { notebooks, folders, f, imp, exp ->
+        combine(importing, exporting) { i, e -> i to e }
+    ) { notebooks, deleted, folders, f, (imp, exp) ->
         var list = notebooks.asSequence()
         if (f.filter == LibraryFilter.FAVORITES) list = list.filter { it.favorite }
         if (f.folderId != null) list = list.filter { it.folderId == f.folderId }
@@ -78,6 +83,7 @@ class LibraryViewModel @Inject constructor(
         }.toList()
         LibraryUiState(
             notebooks = sorted,
+            deleted = deleted,
             folders = folders,
             folderCounts = notebooks
                 .filter { it.folderId != null }
@@ -102,6 +108,7 @@ class LibraryViewModel @Inject constructor(
     fun renameFolder(id: String, name: String) = viewModelScope.launch { repo.renameFolder(id, name) }
     fun deleteFolder(id: String) = viewModelScope.launch { repo.deleteFolder(id) }
 
+    /** Creates a notebook; a null folder means "the folder being browsed". */
     fun createNotebook(
         title: String,
         template: PageTemplate,
@@ -112,11 +119,12 @@ class LibraryViewModel @Inject constructor(
         onCreated(nb.id)
     }
 
-    fun importPdf(uri: Uri, onImported: (String) -> Unit, onError: () -> Unit) =
+    /** Imports a PDF; when [folderId] is given the notebook is filed into it. */
+    fun importPdf(uri: Uri, targetFolderId: String? = folderId.value, onImported: (String) -> Unit, onError: () -> Unit) =
         viewModelScope.launch {
             importing.value = true
             try {
-                val nb = repo.importPdf(uri)
+                val nb = repo.importPdf(uri, targetFolderId)
                 if (nb != null) onImported(nb.id) else onError()
             } catch (e: Exception) {
                 onError()
@@ -125,7 +133,14 @@ class LibraryViewModel @Inject constructor(
             }
         }
 
+    /** Moves the notebook to the bin (recoverable). */
     fun deleteNotebook(id: String) = viewModelScope.launch { repo.deleteNotebook(id) }
+
+    fun restoreNotebook(id: String) = viewModelScope.launch { repo.restoreNotebook(id) }
+
+    fun purgeNotebook(id: String) = viewModelScope.launch { repo.purgeNotebook(id) }
+
+    fun emptyBin() = viewModelScope.launch { repo.emptyBin() }
     fun renameNotebook(id: String, title: String) = viewModelScope.launch {
         repo.renameNotebook(id, title)
     }

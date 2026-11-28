@@ -59,6 +59,8 @@ object InkGeometry {
     fun distanceToStroke(x: Float, y: Float, stroke: StrokeDto, step: Int = 3): Float {
         val pts = stroke.points
         if (pts.isEmpty()) return Float.MAX_VALUE
+        // Filled shape interiors are hit anywhere inside their polygon.
+        if (stroke.isShapeFill && pts.size >= 3 && polygonContains(pts, x, y)) return 0f
         var minDist = Float.MAX_VALUE
         var i = 0
         while (i < pts.size) {
@@ -105,6 +107,17 @@ object InkGeometry {
         while (i < pts.size) {
             if (polygonContains(polygon, pts[i].x, pts[i].y)) return true
             i += 5
+        }
+        // A filled shape is also selected when the lasso is drawn inside it.
+        if (stroke.isShapeFill) {
+            i = 0
+            while (i < polygon.size) {
+                val p = polygon[i]
+                if (p.x >= minX && p.x <= maxX && p.y >= minY && p.y <= maxY &&
+                    polygonContains(pts, p.x, p.y)
+                ) return true
+                i += 3
+            }
         }
         return false
     }

@@ -36,11 +36,14 @@ import com.nanote.app.data.db.PageEntity
 import com.nanote.app.domain.ImageDto
 import com.nanote.app.domain.InkPoint
 import com.nanote.app.domain.PageContentDto
+import com.nanote.app.domain.ShapeConfig
+import com.nanote.app.domain.ShapeType
 import com.nanote.app.domain.StrokeDto
 import com.nanote.app.domain.TextDto
 import com.nanote.app.domain.Tool
 import com.nanote.app.ink.InkGeometry
 import com.nanote.app.ink.PagePainter
+import com.nanote.app.ink.ShapeRenderer
 import kotlinx.coroutines.flow.collect
 
 /** Layout constants shared by the canvas and the screen (content points, 1/72"). */
@@ -53,7 +56,9 @@ data class NoteCanvasCallbacks(
     val strokeMove: (InkPoint) -> Unit = {},
     val strokeEnd: () -> Unit = {},
     val strokeCancel: () -> Unit = {},
-    val strokeCommitParts: (String, List<List<InkPoint>>) -> Unit = { _, _ -> },
+    val strokeCommitShape: (String, ShapeType, Float, Float, Float, Float) -> Unit = { _, _, _, _, _, _ -> },
+    /** Canvas zoom changed (used for adaptive PDF re-rendering). */
+    val onZoom: (Float) -> Unit = { },
     val eraseAt: (String, Float, Float) -> Unit = { _, _, _ -> },
     val endErase: () -> Unit = {},
     val lassoBegin: (String, InkPoint) -> Unit = { _, _ -> },
@@ -65,6 +70,8 @@ data class NoteCanvasCallbacks(
     val onLassoTap: () -> Unit = {},
     /** Text selection: tap / long-press on a page at page-local coords. */
     val onTextTap: (String, Float, Float, Boolean) -> Unit = { _, _, _, _ -> },
+    /** Tap on the page while a text selection is active → dismiss the selection. */
+    val onDismissTextSelection: () -> Unit = { },
     val onVisiblePages: (Set<String>) -> Unit = {},
     val onCurrentPage: (Int) -> Unit = {},
     val imageDecoder: (String) -> android.graphics.Bitmap? = { null }
@@ -104,6 +111,14 @@ class PageLayoutInfo(val pages: List<PageEntity>) {
     }
 }
 
+/** Tools with which a finger long-press selects text. */
+private val FINGER_TEXT_SELECT_TOOLS = setOf(
+    Tool.PEN, Tool.HIGHLIGHTER, Tool.TEXT, Tool.TEXT_SELECT
+)
+
+/** Start/current corners of the shape being dragged (page-local). */
+private class QuadRect(val x1: Float, val y1: Float, val x2: Float, val y2: Float)
+
 private const val MODE_PAN = 0
 private const val MODE_DRAW = 1
 private const val MODE_ERASE = 2
@@ -118,6 +133,7 @@ fun NoteCanvas(
     stylusOnly: Boolean,
     liveStroke: StrokeDto?,
     liveLasso: List<InkPoint>?,
+    textSelectionActive: Boolean = false,
     callbacks: NoteCanvasCallbacks,
     modifier: Modifier = Modifier
 ) {
@@ -129,7 +145,7 @@ fun NoteCanvas(
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
     var liveStrokePageId by remember { mutableStateOf<String?>(null) }
     var liveShapePageId by remember { mutableStateOf<String?>(null) }
-    var liveParts by remember { mutableStateOf<List<List<InkPoint>>>(emptyList()) }
+    var liveShape by remember { mutableStateOf<QuadRect?>(null) }
     var lassoPageId by remember { mutableStateOf<String?>(null) }
 
     val pictureCache = remember { HashMap<String, Pair<Long, Picture>>() }
@@ -158,20 +174,14 @@ fun NoteCanvas(
 
     LaunchedEffect(Unit) {
         snapshotFlow { zoom.offset to zoom.scale }
-            .collect { reportVisible() }
+            .collect {
+                reportVisible()
+                cb.value.onZoom(zoom.scale)
+            }
     }
     LaunchedEffect(state.pages.size) {
         reportVisible()
     }
-
-    fun sampleShapeParts(tool: Tool, start: Offset, current: Offset): List<List<InkPoint>> =
-        when (tool) {
-            Tool.SHAPE_LINE -> listOf(InkGeometry.sampleLine(start.x, start.y, current.x, current.y))
-            Tool.SHAPE_RECT -> listOf(InkGeometry.sampleRect(start.x, start.y, current.x, current.y))
-            Tool.SHAPE_CIRCLE -> listOf(InkGeometry.sampleCircle(start.x, start.y, current.x, current.y))
-            Tool.SHAPE_ARROW -> InkGeometry.sampleArrowParts(start.x, start.y, current.x, current.y)
-            else -> emptyList()
-        }
 
     fun hitSelection(point: Offset): Boolean {
         val s = st.value
@@ -226,10 +236,10 @@ fun NoteCanvas(
                     // Hand tool always pans, regardless of pointer type.
                     val isHandTool = s.tool == Tool.HAND
                     val effectiveTool = if (isPenEraser) Tool.ERASER else if (isHandTool) Tool.HAND else s.tool
-                    val isShapeTool = effectiveTool == Tool.SHAPE_LINE ||
-                        effectiveTool == Tool.SHAPE_RECT ||
-                        effectiveTool == Tool.SHAPE_CIRCLE ||
-                        effectiveTool == Tool.SHAPE_ARROW
+                    val isShapeTool = effectiveTool == Tool.SHAPE
+                    // Long-press text selection with a finger is allowed while
+                    // drawing tools are active (see the tap gesture layer below);
+                    // a stylus never triggers it.
 
                     // Coordinates passed to the ViewModel are PAGE-LOCAL (origin at the
                     // page's top-left). The canvas renders each page picture translated by
@@ -261,7 +271,7 @@ fun NoteCanvas(
                                 pageId = hit.id
                                 pageTop = layoutState.value.topOf(hit.id) ?: 0f
                                 liveShapePageId = hit.id
-                                liveParts = emptyList()
+                                liveShape = QuadRect(downContent.x, downContent.y - pageTop, 0f, 0f)
                             }
                         }
                         canDraw && effectiveTool == Tool.ERASER -> {
@@ -310,10 +320,10 @@ fun NoteCanvas(
                         when (mode) {
                             MODE_DRAW -> {
                                 if (drawingShape) {
-                                    liveParts = sampleShapeParts(
-                                        effectiveTool,
-                                        shapeStart,
-                                        Offset(contentP.x, contentP.y - pageTop)
+                                    liveShape = QuadRect(
+                                        shapeStart.x, shapeStart.y,
+                                        contentP.x,                 // page-local x
+                                        contentP.y - pageTop        // page-local y
                                     )
                                 } else {
                                     cb.value.strokeMove(
@@ -361,7 +371,7 @@ fun NoteCanvas(
                             when (mode) {
                                 MODE_DRAW -> {
                                     if (drawingShape) {
-                                        liveParts = emptyList()
+                                        liveShape = null
                                         liveShapePageId = null
                                     } else {
                                         cb.value.strokeCancel()
@@ -410,12 +420,25 @@ fun NoteCanvas(
                         MODE_DRAW -> {
                             if (drawingShape) {
                                 val pid = liveShapePageId
-                                val parts = liveParts
-                                liveParts = emptyList()
+                                val rect = liveShape
+                                liveShape = null
                                 liveShapePageId = null
-                                if (pid != null && parts.isNotEmpty() && farMoved) {
-                                    cb.value.strokeCommitParts(pid, parts)
+                                if (pid != null && rect != null && farMoved) {
+                                    val cfg = st.value.shapeConfig
+                                    cb.value.strokeCommitShape(
+                                        pid, cfg.shapeType,
+                                        rect.x1, rect.y1, rect.x2, rect.y2
+                                    )
                                 }
+                            } else if (
+                                !isStylus && !farMoved && textSelectionActive &&
+                                st.value.tool in FINGER_TEXT_SELECT_TOOLS
+                            ) {
+                                // A plain finger tap while text is selected just
+                                // dismisses the selection (no dot is drawn).
+                                cb.value.strokeCancel()
+                                liveStrokePageId = null
+                                cb.value.onDismissTextSelection()
                             } else {
                                 cb.value.strokeEnd()
                                 liveStrokePageId = null
@@ -448,10 +471,12 @@ fun NoteCanvas(
             }
             // ---- Text selection taps / long-presses ----
             // A dedicated gesture layer (same technique Compose itself uses for
-            // its long-press timeouts). It never interferes with drawing:
-            // taps/long-presses only act when the tool is TEXT_SELECT (or a
-            // long-press over a text element with the TEXT tool). Any drag
-            // still pans/zooms through the main gesture handler above.
+            // its long-press timeouts). Long-press works with a finger while the
+            // pen / highlighter / text / text-select tools are active — exactly
+            // like Notewise: hold a finger on a word and the ink dot that was
+            // started on touch-down is cancelled, the word gets selected and the
+            // floating menu appears. Any drag still pans/zooms or draws through
+            // the main gesture handler above.
             .pointerInput(Unit) {
                 detectTapGestures(
                     onTap = { pos ->
@@ -464,12 +489,16 @@ fun NoteCanvas(
                     },
                     onLongPress = { pos ->
                         val tool = toolState.value
-                        if (tool == Tool.TEXT_SELECT || tool == Tool.TEXT) {
-                            val cp = zoom.screenToContent(pos)
-                            val pg = layoutState.value.pageAt(cp.x, cp.y) ?: return@detectTapGestures
-                            val t = layoutState.value.topOf(pg.id) ?: 0f
-                            cb.value.onTextTap(pg.id, cp.x, cp.y - t, true)
+                        if (tool !in FINGER_TEXT_SELECT_TOOLS) return@detectTapGestures
+                        val cp = zoom.screenToContent(pos)
+                        val pg = layoutState.value.pageAt(cp.x, cp.y) ?: return@detectTapGestures
+                        val t = layoutState.value.topOf(pg.id) ?: 0f
+                        // Cancel the ink dot / highlighter dab that touch-down started.
+                        if (liveStrokePageId != null) {
+                            cb.value.strokeCancel()
+                            liveStrokePageId = null
                         }
+                        cb.value.onTextTap(pg.id, cp.x, cp.y - t, true)
                     }
                 )
             }
@@ -531,25 +560,20 @@ fun NoteCanvas(
                 }
             }
 
-            // live shape preview
-            if (liveParts.isNotEmpty()) {
+            // live shape preview (fill + opaque outline, same math as committed ink)
+            liveShape?.let { rect ->
                 val pid = liveShapePageId
                 if (pid != null) {
                     val top = layout.topOf(pid)
                     if (top != null) {
-                        val config = state.penConfigs[Tool.PEN]
-                        if (config != null) {
-                            drawIntoCanvas { c ->
-                                c.nativeCanvas.save()
-                                c.nativeCanvas.translate(0f, top)
-                                liveParts.forEach { pts ->
-                                    PagePainter.drawStroke(
-                                        c.nativeCanvas,
-                                        StrokeDto("preview", "PEN", config.color, config.size, 255, pts)
-                                    )
-                                }
-                                c.nativeCanvas.restore()
-                            }
+                        val cfg = state.shapeConfig
+                        drawIntoCanvas { c ->
+                            c.nativeCanvas.save()
+                            c.nativeCanvas.translate(0f, top)
+                            ShapeRenderer.draw(
+                                c.nativeCanvas, cfg.shapeType, rect.x1, rect.y1, rect.x2, rect.y2, cfg
+                            )
+                            c.nativeCanvas.restore()
                         }
                     }
                 }

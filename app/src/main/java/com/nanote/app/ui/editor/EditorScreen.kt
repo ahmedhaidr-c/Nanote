@@ -25,7 +25,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -71,13 +70,12 @@ fun EditorScreen(
     var renameOpen by remember { mutableStateOf(false) }
     var templateOpen by remember { mutableStateOf(false) }
     var searchOpen by remember { mutableStateOf(false) }
-    var thumbnailsVisible by remember { mutableStateOf(false) }
+    var pagesPopupOpen by remember { mutableStateOf(false) }
     var dockCollapsed by remember { mutableStateOf(false) }
     var newTextAt by remember { mutableStateOf<Triple<String, Float, Float>?>(null) }
     var editPair by remember { mutableStateOf<Pair<String, TextDto>?>(null) }
 
     val failedMsg = stringResource(R.string.failed)
-    val isTablet = LocalConfiguration.current.screenWidthDp >= 600
 
     val callbacks = remember(vm) {
         NoteCanvasCallbacks(
@@ -85,7 +83,7 @@ fun EditorScreen(
             strokeMove = vm::strokeMove,
             strokeEnd = vm::strokeEnd,
             strokeCancel = vm::strokeCancel,
-            strokeCommitParts = vm::strokeCommitParts,
+            strokeCommitShape = vm::commitShape,
             eraseAt = vm::eraseAt,
             endErase = vm::endErase,
             lassoBegin = vm::lassoBegin,
@@ -110,8 +108,10 @@ fun EditorScreen(
                 if (longPress) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                 vm.textSelectAt(pageId, x, y, longPress)
             },
+            onDismissTextSelection = { vm.clearTextSelection() },
             onVisiblePages = vm::onVisiblePagesChanged,
             onCurrentPage = vm::setCurrentPage,
+            onZoom = vm::reportZoom,
             imageDecoder = { rel -> vm.decodeImage(rel) }
         )
     }
@@ -166,39 +166,16 @@ fun EditorScreen(
         if (state.notebook == null) {
             CircularProgressIndicator(Modifier.align(Alignment.Center))
         } else {
-            Row(Modifier.fillMaxSize()) {
-                // ---- Page thumbnails sidebar ----
-                if (thumbnailsVisible) {
-                    PageThumbnailsPanel(
-                        pages = state.pages,
-                        contents = state.contents,
-                        versions = state.versions,
-                        pdfBitmaps = state.bitmaps,
-                        currentPage = state.currentPage,
-                        isPdfKind = state.notebook?.kind == "PDF",
-                        onJumpToPage = ::jumpToPage,
-                        onAddPage = { vm.addPage(it) },
-                        onDuplicatePage = { vm.duplicatePage(it) },
-                        onDeletePage = { if (state.pages.size > 1) vm.deletePage(it) },
-                        onMovePage = { from, to -> vm.movePage(from, to) },
-                        renderPdfPage = { pdfIdx, wPx -> vm.renderPdfThumb(pdfIdx, wPx) },
-                        modifier = Modifier
-                            .windowInsetsPadding(WindowInsets.statusBars)
-                            .windowInsetsPadding(WindowInsets.navigationBars)
-                            .then(
-                                if (isTablet) Modifier.padding(0.dp) else Modifier.padding(0.dp)
-                            )
-                    )
-                }
-
+            run {
                 // ---- Canvas workspace ----
-                Box(Modifier.weight(1f).fillMaxHeight()) {
+                Box(Modifier.fillMaxSize()) {
                     NoteCanvas(
                         state = state,
                         zoom = zoom,
                         stylusOnly = settings.stylusOnly,
                         liveStroke = liveStroke,
                         liveLasso = liveLasso,
+                        textSelectionActive = textSelection != null,
                         callbacks = callbacks,
                         modifier = Modifier.fillMaxSize()
                     )
@@ -236,14 +213,14 @@ fun EditorScreen(
                         canUndo = state.canUndo,
                         canRedo = state.canRedo,
                         saveState = saveState,
-                        thumbnailsVisible = thumbnailsVisible,
+                        pagesPopupOpen = pagesPopupOpen,
                         toolbarAtTop = state.toolbarAtTop,
                         onBack = onBack,
                         onRename = { renameOpen = true },
                         onUndo = vm::undo,
                         onRedo = vm::redo,
                         onSearch = { searchOpen = true },
-                        onToggleThumbnails = { thumbnailsVisible = !thumbnailsVisible },
+                        onOpenPages = { pagesPopupOpen = true },
                         onTemplate = { templateOpen = true },
                         onExportPdf = {
                             vm.exportPdf(exportsDir()) { file ->
@@ -269,10 +246,7 @@ fun EditorScreen(
                         },
                         onSettings = onOpenSettings,
                         onMoveToolbar = { vm.setToolbarAtTop(!state.toolbarAtTop) },
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .windowInsetsPadding(WindowInsets.statusBars)
-                            .padding(top = 8.dp)
+                        modifier = Modifier.align(Alignment.TopCenter)
                     )
 
                     // ---- Floating toolbar ----
@@ -280,7 +254,7 @@ fun EditorScreen(
                         Modifier
                             .align(Alignment.TopCenter)
                             .windowInsetsPadding(WindowInsets.statusBars)
-                            .padding(top = 66.dp)
+                            .padding(top = 58.dp)
                     } else {
                         Modifier
                             .align(Alignment.BottomCenter)
@@ -295,6 +269,10 @@ fun EditorScreen(
                         onCollapseChange = { dockCollapsed = it },
                         onSelectTool = vm::setTool,
                         onConfigChange = vm::setToolConfig,
+                        onShapeConfigChange = vm::setShapeConfig,
+                        onSaveShapePreset = vm::saveShapePreset,
+                        onApplyShapePreset = vm::applyShapePreset,
+                        onDeleteShapePreset = vm::deleteShapePreset,
                         onImage = { imagePicker.launch(arrayOf("image/*")) },
                         onAddPage = { vm.addPage(state.currentPage) },
                         onDeletePage = { if (state.pages.size > 1) vm.deletePage(state.currentPage) },
@@ -327,6 +305,26 @@ fun EditorScreen(
                 }
             }
         }
+    }
+
+    // ---- pages overview pop-up ----
+
+    if (pagesPopupOpen && state.notebook != null) {
+        PagesPopupDialog(
+            pages = state.pages,
+            contents = state.contents,
+            versions = state.versions,
+            pdfBitmaps = state.bitmaps,
+            currentPage = state.currentPage,
+            isPdfKind = state.notebook?.kind == "PDF",
+            onDismiss = { pagesPopupOpen = false },
+            onJumpToPage = ::jumpToPage,
+            onAddPage = { vm.addPage(it) },
+            onDuplicatePages = { vm.duplicatePages(it) },
+            onDeletePages = { vm.deletePages(it) },
+            onMovePage = { from, to -> vm.movePage(from, to) },
+            renderPdfPage = { pdfIdx, wPx -> vm.renderPdfThumb(pdfIdx, wPx) }
+        )
     }
 
     // ---- dialogs ----

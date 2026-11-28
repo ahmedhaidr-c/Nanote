@@ -15,6 +15,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FileCopy
@@ -325,8 +326,8 @@ fun NotebookContextSheet(
             )
             SheetAction(Icons.Rounded.Share, stringResource(R.string.share_pdf), onShare)
             SheetAction(
-                icon = Icons.Rounded.Delete,
-                label = stringResource(R.string.delete),
+                icon = Icons.Rounded.DeleteOutline,
+                label = stringResource(R.string.move_to_bin),
                 onClick = onDelete,
                 destructive = true
             )

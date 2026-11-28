@@ -127,6 +127,52 @@ MIT
 
 ---
 
+## v1.3.0 — Shapes, Bin & Crisp PDF
+
+### Toolbar (Notewise-style)
+- **Highlighter fixed for good**: highlighting the same spot again and again
+  keeps a single, constant density and never hides the text underneath. All
+  highlighter strokes of the same color/opacity are flattened into one layer
+  composited with `MULTIPLY` blending — exactly like a real marker.
+- **Double-tap any tool** (or long-press it) to open its settings; the
+  highlighter panel has a full **opacity slider**.
+- **18 geometric shapes**: line, arrow, rectangle, rounded rectangle, ellipse,
+  triangle, right triangle, diamond, pentagon, hexagon, star, parallelogram,
+  trapezoid, heart, callout, cylinder, cube.
+- **Shape settings**: outline colour, outline width, fill on/off — when filled
+  the outline stays fully opaque while the interior opacity is adjustable —
+  plus **saved shape presets**. Shapes are atomic objects for lasso, move,
+  recolour and the eraser.
+
+### Editor
+- Edge-to-edge **46 dp top bar** for the largest reading area.
+- **Pages pop-up** (no side panel anymore): live thumbnails with real page
+  content, tap to jump, **multi-select** to delete or duplicate a group of
+  pages, add page, drag & drop reorder.
+- **Text selection with a finger long-press** while the pen / highlighter /
+  text tools are active — no need to switch to the text-select tool.
+- Selection bounds now use the embedded font's real ascent/descent, so the
+  highlight hugs the glyphs.
+- **Zoom-adaptive PDF rendering**: visible pages are re-rendered at a
+  resolution that matches the current zoom tier, so PDF text stays sharp
+  when zooming in.
+
+### Library
+- Tabs reduced to **Home · Favourites · Bin · Settings**.
+- One **add button** at the bottom-right with a drop-down menu: new note,
+  import PDF, new folder — also available inside a folder to create a
+  sub-folder or anything else in it.
+- **Bin**: deleting a note moves it to the bin (restore / delete forever /
+  empty bin) — safe Room migration.
+- Gradient header, colourful folder cards, sections for folders and recent
+  notes; everything stays lazy for smooth scrolling with hundreds of notes.
+
+### Performance
+- Live strokes append in O(1) per pointer event (no list copies on long strokes).
+- PDF bitmaps are kept in a bounded LRU and rendered in quantised tiers.
+
+---
+
 ## v1.2.0 — Text Selection & New Editor
 
 ### Real text selection (Notewise-grade)

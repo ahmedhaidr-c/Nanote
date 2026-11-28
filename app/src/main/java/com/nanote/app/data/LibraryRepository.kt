@@ -27,6 +27,7 @@ class LibraryRepository @Inject constructor(
 ) {
     fun observeNotebooks(): Flow<List<NotebookEntity>> = notebookDao.observeAll()
     fun observeFavorites(): Flow<List<NotebookEntity>> = notebookDao.observeFavorites()
+    fun observeDeleted(): Flow<List<NotebookEntity>> = notebookDao.observeDeleted()
     fun observeFolders(): Flow<List<FolderEntity>> = folderDao.observeAll()
     fun observeNotebook(id: String): Flow<NotebookEntity?> = notebookDao.observe(id)
     fun searchNotebooks(q: String): Flow<List<NotebookEntity>> = notebookDao.search(q)
@@ -37,7 +38,11 @@ class LibraryRepository @Inject constructor(
     // ---- folders ----
 
     suspend fun createFolder(name: String): FolderEntity {
-        val f = FolderEntity(id = noteStore.newId(), name = name.ifBlank { "Folder" })
+        val f = FolderEntity(
+            id = noteStore.newId(),
+            name = name.ifBlank { "Folder" },
+            colorIndex = (0..7).random()
+        )
         folderDao.upsert(f)
         return f
     }
@@ -79,7 +84,7 @@ class LibraryRepository @Inject constructor(
         return notebook
     }
 
-    suspend fun importPdf(uri: Uri): NotebookEntity? {
+    suspend fun importPdf(uri: Uri, folderId: String? = null): NotebookEntity? {
         val title = noteStore.queryDisplayName(uri)?.removeSuffix(".pdf") ?: "PDF"
         val pdfName = "pdfs/${noteStore.newId()}.pdf"
         val file = noteStore.pdfFile(pdfName)
@@ -93,6 +98,7 @@ class LibraryRepository @Inject constructor(
         val notebook = NotebookEntity(
             id = id,
             title = title.ifBlank { "PDF" },
+            folderId = folderId,
             coverIndex = 1,
             kind = NotebookKind.PDF.name,
             pdfPath = pdfName,
@@ -114,9 +120,29 @@ class LibraryRepository @Inject constructor(
         return notebook
     }
 
+    /** Moves a notebook to the bin (recoverable until the bin is emptied). */
     suspend fun deleteNotebook(id: String) {
-        notebookDao.delete(id)
-        noteStore.deleteNotebook(id)
+        notebookDao.setDeletedAt(id, System.currentTimeMillis())
+    }
+
+    suspend fun restoreNotebook(id: String) {
+        notebookDao.setDeletedAt(id, 0L)
+    }
+
+    /** Permanently removes every binned notebook together with its files. */
+    suspend fun emptyBin() {
+        notebookDao.allDeleted().forEach { nb ->
+            notebookDao.delete(nb.id)
+            noteStore.deleteNotebook(nb.id)
+        }
+    }
+
+    /** Permanently removes one binned notebook. */
+    suspend fun purgeNotebook(id: String) {
+        notebookDao.byId(id)?.takeIf { it.deletedAt > 0 }?.let {
+            notebookDao.delete(id)
+            noteStore.deleteNotebook(id)
+        }
     }
 
     suspend fun renameNotebook(id: String, title: String) =

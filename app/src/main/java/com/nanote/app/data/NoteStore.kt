@@ -28,7 +28,9 @@ import javax.inject.Singleton
 class NoteStore @Inject constructor(
     @ApplicationContext private val context: Context
 ) {
-    val json = Json { ignoreUnknownKeys = true }
+    // Defaults are not written to keep page files compact; the decoder fills
+    // them back in (and ignores unknown keys from newer versions).
+    val json = Json { ignoreUnknownKeys = true; encodeDefaults = false }
 
     private val ioMutex = Mutex()
 

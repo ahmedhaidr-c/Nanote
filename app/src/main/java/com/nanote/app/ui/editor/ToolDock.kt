@@ -3,6 +3,7 @@
 package com.nanote.app.ui.editor
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -10,6 +11,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
@@ -76,6 +78,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import android.os.SystemClock
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -83,6 +86,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -90,6 +94,9 @@ import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
@@ -99,12 +106,16 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.nanote.app.R
+import com.nanote.app.data.ShapePresetDto
 import com.nanote.app.data.ToolSettings
 import com.nanote.app.domain.EraserMode
 import com.nanote.app.domain.InkPoint
 import com.nanote.app.domain.PenConfig
 import com.nanote.app.domain.PenPresetDto
 import com.nanote.app.domain.PenType
+import com.nanote.app.domain.ShapeConfig
+import com.nanote.app.domain.ShapeType
+import com.nanote.app.ink.ShapeRenderer
 import com.nanote.app.domain.StrokeDto
 import com.nanote.app.domain.Tool
 import com.nanote.app.ink.PagePainter
@@ -142,6 +153,9 @@ private fun penToolString(config: PenConfig): String = when (config.penType) {
     PenType.BRUSH -> "PEN_BRUSH"
 }
 
+/** Maximum gap between two taps that counts as a double-tap. */
+private const val DOUBLE_TAP_MS = 360L
+
 @Composable
 fun FloatingToolbar(
     state: EditorUiState,
@@ -151,6 +165,10 @@ fun FloatingToolbar(
     onCollapseChange: (Boolean) -> Unit,
     onSelectTool: (Tool) -> Unit,
     onConfigChange: (Tool, PenConfig) -> Unit,
+    onShapeConfigChange: (ShapeConfig) -> Unit,
+    onSaveShapePreset: (String) -> Unit,
+    onApplyShapePreset: (ShapePresetDto) -> Unit,
+    onDeleteShapePreset: (String) -> Unit,
     onImage: () -> Unit,
     onAddPage: () -> Unit,
     onDeletePage: () -> Unit,
@@ -172,15 +190,9 @@ fun FloatingToolbar(
 ) {
     // Which tool's settings panel is open (null = collapsed).
     var panelTool by remember { mutableStateOf<String?>(null) }
-    var shapeMenuOpen by remember { mutableStateOf(false) }
     var moreOpen by remember { mutableStateOf(false) }
     var customizeOpen by remember { mutableStateOf(false) }
     var colorMenuOpen by remember { mutableStateOf(false) }
-    // Currently selected shape tool (kept across tool switches).
-    var lastShapeTool by remember {
-        mutableStateOf(Tool.SHAPE_RECT)
-    }
-    // Remembers last non-null panel so it can be re-opened by long-press on pen.
     val currentTool = state.tool
 
     fun selectTool(t: Tool) {
@@ -345,13 +357,12 @@ fun FloatingToolbar(
         }
 
         // ---- Floating settings panels ----
-        val panelId = panelTool
         AnimatedVisibility(
-            visible = panelId != null,
-            enter = fadeIn() + slideInVertically { it / 3 },
-            exit = fadeOut() + slideOutVertically { it / 3 }
+            visible = panelTool != null,
+            enter = fadeIn() + slideInVertically { if (atTop) -it / 3 else it / 3 },
+            exit = fadeOut() + slideOutVertically { if (atTop) -it / 3 else it / 3 }
         ) {
-            when (panelId) {
+            when (panelTool) {
                 DockTools.PEN -> {
                     val cfg = state.penConfigs[Tool.PEN] ?: PenConfig()
                     PenSettingsPanel(
@@ -382,15 +393,24 @@ fun FloatingToolbar(
                         onClose = { panelTool = null }
                     )
                 }
+                DockTools.SHAPE -> ShapeSettingsPanel(
+                    config = state.shapeConfig,
+                    presets = state.shapePresets,
+                    onChange = onShapeConfigChange,
+                    onSavePreset = onSaveShapePreset,
+                    onApplyPreset = onApplyShapePreset,
+                    onDeletePreset = onDeleteShapePreset,
+                    onClose = { panelTool = null }
+                )
             }
         }
 
         // ---- Main pill ----
         Surface(
             color = MaterialTheme.colorScheme.surface,
-            shape = RoundedCornerShape(26.dp),
+            shape = RoundedCornerShape(28.dp),
             shadowElevation = 12.dp,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f)),
             modifier = Modifier.padding(horizontal = 12.dp)
         ) {
             Row(
@@ -403,46 +423,47 @@ fun FloatingToolbar(
                     when (id) {
                         DockTools.PEN -> {
                             val cfg = state.penConfigs[Tool.PEN] ?: PenConfig()
+                            val selected = currentTool == Tool.PEN
                             ToolbarToolButton(
                                 icon = penTypeIcon(cfg.penType),
                                 contentDesc = stringResource(R.string.pen),
-                                selected = currentTool == Tool.PEN,
+                                selected = selected,
                                 colorDot = cfg.color,
-                                onClick = {
-                                    if (currentTool == Tool.PEN) {
-                                        panelTool = if (panelTool == DockTools.PEN) null else DockTools.PEN
-                                    } else selectTool(Tool.PEN)
-                                },
-                                onLongClick = { panelTool = DockTools.PEN }
+                                onClick = { selectTool(Tool.PEN) },
+                                onOpenSettings = { panelTool = DockTools.PEN },
+                                selectedNow = selected,
+                                panelOpen = panelTool == DockTools.PEN,
+                                onTogglePanel = { panelTool = if (panelTool == DockTools.PEN) null else DockTools.PEN }
                             )
                         }
                         DockTools.HIGHLIGHTER -> {
                             val cfg = state.penConfigs[Tool.HIGHLIGHTER] ?: PenConfig(0xFFFFE066, 16f)
+                            val selected = currentTool == Tool.HIGHLIGHTER
                             ToolbarToolButton(
                                 icon = Icons.Rounded.Highlight,
                                 contentDesc = stringResource(R.string.highlighter),
-                                selected = currentTool == Tool.HIGHLIGHTER,
+                                selected = selected,
                                 colorDot = cfg.color,
-                                onClick = {
-                                    if (currentTool == Tool.HIGHLIGHTER) {
-                                        panelTool =
-                                            if (panelTool == DockTools.HIGHLIGHTER) null else DockTools.HIGHLIGHTER
-                                    } else selectTool(Tool.HIGHLIGHTER)
-                                },
-                                onLongClick = { panelTool = DockTools.HIGHLIGHTER }
+                                onClick = { selectTool(Tool.HIGHLIGHTER) },
+                                onOpenSettings = { panelTool = DockTools.HIGHLIGHTER },
+                                selectedNow = selected,
+                                panelOpen = panelTool == DockTools.HIGHLIGHTER,
+                                onTogglePanel = { panelTool = if (panelTool == DockTools.HIGHLIGHTER) null else DockTools.HIGHLIGHTER }
                             )
                         }
-                        DockTools.ERASER -> ToolbarToolButton(
-                            icon = Icons.Rounded.AutoFixHigh,
-                            contentDesc = stringResource(R.string.eraser),
-                            selected = currentTool == Tool.ERASER,
-                            onClick = {
-                                if (currentTool == Tool.ERASER) {
-                                    panelTool = if (panelTool == DockTools.ERASER) null else DockTools.ERASER
-                                } else selectTool(Tool.ERASER)
-                            },
-                            onLongClick = { panelTool = DockTools.ERASER }
-                        )
+                        DockTools.ERASER -> {
+                            val selected = currentTool == Tool.ERASER
+                            ToolbarToolButton(
+                                icon = Icons.Rounded.AutoFixHigh,
+                                contentDesc = stringResource(R.string.eraser),
+                                selected = selected,
+                                onClick = { selectTool(Tool.ERASER) },
+                                onOpenSettings = { panelTool = DockTools.ERASER },
+                                selectedNow = selected,
+                                panelOpen = panelTool == DockTools.ERASER,
+                                onTogglePanel = { panelTool = if (panelTool == DockTools.ERASER) null else DockTools.ERASER }
+                            )
+                        }
                         DockTools.LASSO -> ToolbarToolButton(
                             icon = Icons.Rounded.Gesture,
                             contentDesc = stringResource(R.string.lasso),
@@ -462,44 +483,25 @@ fun FloatingToolbar(
                             onClick = { selectTool(Tool.TEXT_SELECT) }
                         )
                         DockTools.SHAPE -> {
-                            val shapeSelected = currentTool in listOf(
-                                Tool.SHAPE_LINE, Tool.SHAPE_RECT, Tool.SHAPE_CIRCLE, Tool.SHAPE_ARROW
+                            val selected = currentTool == Tool.SHAPE
+                            ToolbarToolButton(
+                                icon = Icons.Rounded.CropSquare,
+                                contentDesc = stringResource(R.string.shapes),
+                                selected = selected,
+                                iconContent = {
+                                    ShapeGlyph(
+                                        type = state.shapeConfig.shapeType,
+                                        config = state.shapeConfig,
+                                        tint = if (selected) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                },
+                                onClick = { selectTool(Tool.SHAPE) },
+                                onOpenSettings = { panelTool = DockTools.SHAPE },
+                                selectedNow = selected,
+                                panelOpen = panelTool == DockTools.SHAPE,
+                                onTogglePanel = { panelTool = if (panelTool == DockTools.SHAPE) null else DockTools.SHAPE }
                             )
-                            val activeShape = when (currentTool) {
-                                Tool.SHAPE_LINE, Tool.SHAPE_RECT, Tool.SHAPE_CIRCLE, Tool.SHAPE_ARROW -> currentTool
-                                else -> lastShapeTool
-                            }
-                            Box {
-                                ToolbarToolButton(
-                                    icon = when (activeShape) {
-                                        Tool.SHAPE_LINE -> Icons.Rounded.Remove
-                                        Tool.SHAPE_CIRCLE -> Icons.Rounded.Circle
-                                        Tool.SHAPE_ARROW -> Icons.Rounded.TrendingFlat
-                                        else -> Icons.Rounded.CropSquare
-                                    },
-                                    contentDesc = stringResource(R.string.shapes),
-                                    selected = shapeSelected,
-                                    onClick = {
-                                        if (shapeSelected) shapeMenuOpen = true
-                                        else selectTool(lastShapeTool)
-                                    },
-                                    onLongClick = { shapeMenuOpen = true }
-                                )
-                                DropdownMenu(expanded = shapeMenuOpen, onDismissRequest = { shapeMenuOpen = false }) {
-                                    ShapeMenuItem(R.string.shape_line, Icons.Rounded.Remove, currentTool == Tool.SHAPE_LINE) {
-                                        shapeMenuOpen = false; lastShapeTool = Tool.SHAPE_LINE; selectTool(Tool.SHAPE_LINE)
-                                    }
-                                    ShapeMenuItem(R.string.shape_rect, Icons.Rounded.CropSquare, currentTool == Tool.SHAPE_RECT) {
-                                        shapeMenuOpen = false; lastShapeTool = Tool.SHAPE_RECT; selectTool(Tool.SHAPE_RECT)
-                                    }
-                                    ShapeMenuItem(R.string.shape_circle, Icons.Rounded.Circle, currentTool == Tool.SHAPE_CIRCLE) {
-                                        shapeMenuOpen = false; lastShapeTool = Tool.SHAPE_CIRCLE; selectTool(Tool.SHAPE_CIRCLE)
-                                    }
-                                    ShapeMenuItem(R.string.shape_arrow, Icons.Rounded.TrendingFlat, currentTool == Tool.SHAPE_ARROW) {
-                                        shapeMenuOpen = false; lastShapeTool = Tool.SHAPE_ARROW; selectTool(Tool.SHAPE_ARROW)
-                                    }
-                                }
-                            }
                         }
                         DockTools.IMAGE -> ToolbarIconButton(
                             icon = Icons.Rounded.Image,
@@ -635,6 +637,15 @@ private fun ToolbarIconButton(
     }
 }
 
+/**
+ * One tool button of the floating toolbar (Notewise behaviour):
+ *  - tap selects the tool; tapping the already selected tool toggles its
+ *    settings panel;
+ *  - a double-tap on the same tool always opens its settings panel;
+ *  - a long-press opens the settings panel as well;
+ *  - a small color dot shows the tool's current ink color and a thin indicator
+ *    under the icon shows that the settings panel is open.
+ */
 @Composable
 private fun ToolbarToolButton(
     icon: ImageVector,
@@ -642,10 +653,22 @@ private fun ToolbarToolButton(
     selected: Boolean,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
-    colorDot: Long? = null
+    colorDot: Long? = null,
+    iconContent: (@Composable () -> Unit)? = null,
+    onOpenSettings: (() -> Unit)? = null,
+    selectedNow: Boolean = selected,
+    panelOpen: Boolean = false,
+    onTogglePanel: (() -> Unit)? = null
 ) {
-    val bg = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent
+    val bg by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+        label = "toolBg"
+    )
     val tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+    // Double-tap detection without delaying single taps: the first tap acts
+    // immediately, a second tap within the window opens the settings panel.
+    var lastTapAt by remember { mutableLongStateOf(0L) }
+
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
@@ -653,22 +676,45 @@ private fun ToolbarToolButton(
             .clip(RoundedCornerShape(14.dp))
             .background(bg)
             .combinedClickableCompat(
-                onClick = onClick,
-                onLongClick = onLongClick
+                onClick = {
+                    val now = SystemClock.uptimeMillis()
+                    val doubleTap = now - lastTapAt < DOUBLE_TAP_MS
+                    lastTapAt = now
+                    when {
+                        doubleTap && onOpenSettings != null -> onOpenSettings()
+                        selectedNow && onTogglePanel != null -> onTogglePanel()
+                        else -> onClick()
+                    }
+                },
+                onLongClick = onLongClick ?: onOpenSettings
             )
+            .semantics { contentDescription = contentDesc }
     ) {
-        Icon(icon, contentDescription = contentDesc, tint = tint, modifier = Modifier.size(22.dp))
+        if (iconContent != null) {
+            Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) { iconContent() }
+        } else {
+            Icon(icon, contentDescription = contentDesc, tint = tint, modifier = Modifier.size(22.dp))
+        }
         if (colorDot != null) {
             Box(
                 Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(6.dp)
-                    .size(8.dp)
+                    .padding(5.dp)
+                    .size(9.dp)
                     .clip(CircleShape)
                     .background(Color(colorDot))
-                    .padding(0.dp)
+                    .border(1.dp, MaterialTheme.colorScheme.surface, CircleShape)
             )
         }
+        // settings-panel-open indicator
+        Box(
+            Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 3.dp)
+                .size(width = 14.dp, height = 2.5.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(if (panelOpen) MaterialTheme.colorScheme.primary else Color.Transparent)
+        )
     }
 }
 
@@ -684,21 +730,25 @@ private fun Modifier.combinedClickableCompat(
     }
 }
 
+/** Small vector preview of a shape type (toolbar icon + picker thumbnails). */
 @Composable
-private fun ShapeMenuItem(
-    labelRes: Int,
-    icon: ImageVector,
-    selected: Boolean,
-    onClick: () -> Unit
-) {
-    DropdownMenuItem(
-        text = { Text(stringResource(labelRes)) },
-        leadingIcon = { Icon(icon, null) },
-        trailingIcon = if (selected) {
-            { Icon(Icons.Rounded.Check, null, Modifier.size(18.dp)) }
-        } else null,
-        onClick = onClick
-    )
+fun ShapeGlyph(type: ShapeType, config: ShapeConfig, modifier: Modifier = Modifier, tint: Color? = null) {
+    val color = tint ?: Color(config.color)
+    Canvas(modifier.size(22.dp)) {
+        drawIntoCanvas { c ->
+            val w = size.width
+            val h = size.height
+            val cfg = config.copy(
+                color = (color.toArgb().toLong() and 0xFFFFFFFFL) or (0xFFL shl 24),
+                strokeWidth = 1.6f,
+                filled = tint == null && config.filled
+            )
+            ShapeRenderer.draw(
+                c.nativeCanvas, type,
+                1.5f, 1.5f, w - 1.5f, h - 1.5f, cfg
+            )
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1108,6 +1158,303 @@ private fun EraserSettingsPanel(
             }
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Shape settings panel
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun ShapeSettingsPanel(
+    config: ShapeConfig,
+    presets: List<ShapePresetDto>,
+    onChange: (ShapeConfig) -> Unit,
+    onSavePreset: (String) -> Unit,
+    onApplyPreset: (ShapePresetDto) -> Unit,
+    onDeletePreset: (String) -> Unit,
+    onClose: () -> Unit
+) {
+    var colorPickerOpen by remember { mutableStateOf(false) }
+    var fillColorPickerOpen by remember { mutableStateOf(false) }
+    var presetNameOpen by remember { mutableStateOf(false) }
+    val shapeLabel = stringResource(shapeNameRes(config.shapeType))
+
+    PanelSurface {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+                .verticalScroll(rememberScrollState())
+        ) {
+            PanelHeader(title = stringResource(R.string.shapes), onClose = onClose)
+
+            // Live preview of the current shape with the current configuration
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(64.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+            ) {
+                drawIntoCanvas { c ->
+                    val w = size.width
+                    val h = size.height
+                    ShapeRenderer.draw(
+                        c.nativeCanvas, config.shapeType,
+                        w * 0.2f, h * 0.18f, w * 0.8f, h * 0.82f, config
+                    )
+                }
+            }
+            Text(
+                shapeLabel,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary
+            )
+
+            // Shape type grid (6 per row)
+            val types = ShapeType.entries
+            types.chunked(6).forEach { rowTypes ->
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+                    rowTypes.forEach { t ->
+                        val sel = config.shapeType == t
+                        val label = stringResource(shapeNameRes(t))
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(
+                                    if (sel) MaterialTheme.colorScheme.primaryContainer
+                                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                )
+                                .clickable { onChange(config.copy(type = t.name)) }
+                                .padding(vertical = 8.dp)
+                                .semantics { contentDescription = label }
+                        ) {
+                            ShapeGlyph(
+                                type = t,
+                                config = config.copy(strokeWidth = 1.6f),
+                                tint = if (sel) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(26.dp)
+                            )
+                            Spacer(Modifier.height(3.dp))
+                            Text(
+                                label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (sel) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    // pad the last row
+                    repeat(6 - rowTypes.size) { Spacer(Modifier.weight(1f)) }
+                }
+            }
+
+            // Outline color
+            Text(
+                stringResource(R.string.shape_outline_color),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            ColorRow(
+                colors = InkPalette.penColors,
+                selected = config.color,
+                onPick = { onChange(config.copy(color = it)) },
+                onCustom = { colorPickerOpen = true }
+            )
+
+            // Outline width
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    stringResource(R.string.stroke_width),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Slider(
+                    value = config.strokeWidth,
+                    onValueChange = { onChange(config.copy(strokeWidth = it)) },
+                    valueRange = 1f..12f,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    "%.1f".format(config.strokeWidth),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(1.5f, 2.5f, 4f, 6f, 9f).forEach { w ->
+                    WidthChip(
+                        label = "%.1f".format(w),
+                        selected = (config.strokeWidth - w).let { it > -0.15f && it < 0.15f },
+                        onClick = { onChange(config.copy(strokeWidth = w)) }
+                    )
+                }
+            }
+
+            // Fill toggle
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                    .padding(start = 12.dp, end = 4.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(stringResource(R.string.shape_fill), style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        stringResource(R.string.shape_fill_desc),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = config.filled && config.shapeType.hasFill,
+                    enabled = config.shapeType.hasFill,
+                    onCheckedChange = { onChange(config.copy(filled = it)) }
+                )
+            }
+
+            if (config.filled && config.shapeType.hasFill) {
+                Text(
+                    stringResource(R.string.shape_fill_color),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                ColorRow(
+                    colors = InkPalette.penColors,
+                    selected = config.fillColor,
+                    onPick = { onChange(config.copy(fillColor = it)) },
+                    onCustom = { fillColorPickerOpen = true }
+                )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        stringResource(R.string.shape_fill_opacity),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Slider(
+                        value = config.fillOpacity,
+                        onValueChange = { onChange(config.copy(fillOpacity = it)) },
+                        valueRange = 0.08f..1f,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        "%d%%".format((config.fillOpacity * 100).toInt()),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+
+            // Presets
+            if (presets.isNotEmpty()) {
+                Text(
+                    stringResource(R.string.presets),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    presets.forEach { p ->
+                        val active = config.type == p.type && config.color == p.color &&
+                            config.filled == p.filled && config.fillColor == p.fillColor &&
+                            (config.strokeWidth - p.strokeWidth).let { it > -0.15f && it < 0.15f }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    if (active) MaterialTheme.colorScheme.primaryContainer
+                                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+                                )
+                                .clickable { onApplyPreset(p) }
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            ShapeGlyph(
+                                type = ShapeType.from(p.type),
+                                config = ShapeConfig(
+                                    p.type, p.color, 1.8f, p.filled, p.fillColor, p.fillOpacity
+                                )
+                            )
+                            Text(
+                                p.name,
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Icon(
+                                Icons.Rounded.Close,
+                                contentDescription = stringResource(R.string.delete),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .clip(CircleShape)
+                                    .clickable { onDeletePreset(p.name) }
+                                    .padding(2.dp)
+                            )
+                        }
+                    }
+                }
+            }
+            TextButton(onClick = { presetNameOpen = true }) {
+                Icon(Icons.Rounded.Add, contentDescription = null, Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(stringResource(R.string.save_preset))
+            }
+        }
+    }
+
+    if (colorPickerOpen) {
+        ColorPickerDialog(
+            initial = config.color,
+            onDismiss = { colorPickerOpen = false },
+            onPick = { colorPickerOpen = false; onChange(config.copy(color = it)) }
+        )
+    }
+    if (fillColorPickerOpen) {
+        ColorPickerDialog(
+            initial = config.fillColor,
+            onDismiss = { fillColorPickerOpen = false },
+            onPick = { fillColorPickerOpen = false; onChange(config.copy(fillColor = it)) }
+        )
+    }
+    if (presetNameOpen) {
+        NameInputDialog(
+            title = stringResource(R.string.save_preset),
+            label = stringResource(R.string.preset_name),
+            onDismiss = { presetNameOpen = false },
+            onConfirm = { presetNameOpen = false; onSavePreset(it) }
+        )
+    }
+}
+
+fun shapeNameRes(type: ShapeType): Int = when (type) {
+    ShapeType.LINE -> R.string.shape_line
+    ShapeType.ARROW -> R.string.shape_arrow
+    ShapeType.RECT -> R.string.shape_rect
+    ShapeType.ROUNDED_RECT -> R.string.shape_rounded_rect
+    ShapeType.ELLIPSE -> R.string.shape_circle
+    ShapeType.TRIANGLE -> R.string.shape_triangle
+    ShapeType.RIGHT_TRIANGLE -> R.string.shape_right_triangle
+    ShapeType.DIAMOND -> R.string.shape_diamond
+    ShapeType.PENTAGON -> R.string.shape_pentagon
+    ShapeType.HEXAGON -> R.string.shape_hexagon
+    ShapeType.STAR -> R.string.shape_star
+    ShapeType.PARALLELOGRAM -> R.string.shape_parallelogram
+    ShapeType.TRAPEZOID -> R.string.shape_trapezoid
+    ShapeType.HEART -> R.string.shape_heart
+    ShapeType.SPEECH_BUBBLE -> R.string.shape_bubble
+    ShapeType.CYLINDER -> R.string.shape_cylinder
+    ShapeType.CUBE -> R.string.shape_cube
 }
 
 // ---------------------------------------------------------------------------

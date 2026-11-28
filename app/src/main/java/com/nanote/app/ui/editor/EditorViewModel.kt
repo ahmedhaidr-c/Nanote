@@ -17,12 +17,17 @@ import com.nanote.app.domain.PageContentDto
 import com.nanote.app.domain.PageTemplate
 import com.nanote.app.domain.PenConfig
 import com.nanote.app.domain.PenPresetDto
+import com.nanote.app.domain.InkTool
 import com.nanote.app.domain.PenType
+import com.nanote.app.data.ShapePresetDto
+import com.nanote.app.domain.ShapeConfig
+import com.nanote.app.domain.ShapeType
 import com.nanote.app.domain.StrokeDto
 import com.nanote.app.domain.TextDto
 import com.nanote.app.domain.Tool
 import com.nanote.app.ink.InkGeometry
 import com.nanote.app.ink.PagePainter
+import com.nanote.app.ink.ShapeGeometry
 import com.nanote.app.pdf.OcrEngine
 import com.nanote.app.pdf.OcrState
 import com.nanote.app.pdf.PdfOps
@@ -57,6 +62,10 @@ data class EditorUiState(
     val penPresets: List<PenPresetDto> = emptyList(),
     /** User-saved favorite colors. */
     val favoriteColors: List<Long> = emptyList(),
+    /** Current shape-tool configuration (type, outline, fill). */
+    val shapeConfig: ShapeConfig = ShapeConfig(),
+    /** User-saved shape presets. */
+    val shapePresets: List<ShapePresetDto> = emptyList(),
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
     val selection: Set<String> = emptySet(),
@@ -106,6 +115,9 @@ sealed interface UndoOp {
     data class PageAdded(val page: PageEntity) : UndoOp
 
     data class PageRemoved(val page: PageEntity, val index: Int) : UndoOp
+
+    /** Several pages removed together (pages popup multi-select). */
+    data class PagesRemoved(val pages: List<PageEntity>) : UndoOp
 
     data class TemplateChanged(val pageId: String, val old: String, val new: String) : UndoOp
 
@@ -194,6 +206,8 @@ class EditorViewModel @Inject constructor(
                             toolbarTools = ts.toolbarTools,
                             penPresets = ts.penPresets,
                             favoriteColors = ts.favoriteColors,
+                            shapeConfig = ts.shape,
+                            shapePresets = ts.shapePresets,
                             settingsLoaded = true
                         )
                     }
@@ -246,28 +260,85 @@ class EditorViewModel @Inject constructor(
 
     // ---------------- visible pages / current page ----------------
 
+    // ---- zoom-adaptive PDF rendering --------------------------------------
+    // PDF pages are rasterised by the platform engine, so the only way to keep
+    // text razor-sharp at every zoom level is to re-render the visible pages at
+    // a resolution that matches the current zoom. The zoom is quantised into a
+    // few quality tiers so the LRU cache stays small and pages are not
+    // re-rendered on every pinch frame.
+
+    /** Density multiplier applied on top of the on-screen size (oversampling). */
+    private val pdfOversample = 2.0f
+    /** Hard cap on a rendered bitmap width (keeps memory bounded). */
+    private val pdfMaxWidth = 2400
+    private var lastVisibleIds: Set<String> = emptySet()
+    private var zoomRenderJob: kotlinx.coroutines.Job? = null
+
+    /** Target pixel width for a page at the given zoom tier. */
+    private fun pdfTargetWidth(page: PageEntity, zoom: Float): Int {
+        val tier = pdfQualityTier(zoom)
+        return (page.width * tier * pdfOversample).toInt().coerceIn(600, pdfMaxWidth)
+    }
+
+    /** Quantised zoom tiers (1x, 1.6x, 2.5x, 4x, 6x). */
+    private fun pdfQualityTier(zoom: Float): Float = when {
+        zoom < 1.3f -> 1f
+        zoom < 2f -> 1.6f
+        zoom < 3.2f -> 2.5f
+        zoom < 5f -> 4f
+        else -> 6f
+    }
+
     fun onVisiblePagesChanged(visibleIds: Set<String>) {
+        lastVisibleIds = visibleIds
+        renderVisiblePages()
+    }
+
+    /** Called (debounced) by the canvas whenever the zoom level settles. */
+    fun onZoomChanged(zoom: Float) {
+        zoomRenderJob?.cancel()
+        zoomRenderJob = viewModelScope.launch {
+            kotlinx.coroutines.delay(280)
+            renderVisiblePages()
+        }
+    }
+
+    private fun renderVisiblePages() {
+        val nb = notebook ?: return
+        if (nb.kind != "PDF") return
+        val file = repo.pdfFileFor(nb) ?: return
         viewModelScope.launch {
-            val nb = notebook ?: return@launch
-            if (nb.kind != "PDF") return@launch
-            val file = repo.pdfFileFor(nb) ?: return@launch
-            _state.value.pages
-                .filter { it.id in visibleIds && it.pdfPageIndex >= 0 }
+            val pages = _state.value.pages
+                .filter { it.id in lastVisibleIds && it.pdfPageIndex >= 0 }
                 .take(4)
-                .forEach { page ->
-                    if (_state.value.bitmaps.containsKey(page.id)) return@forEach
-                    val w = (page.width * 1.7f).toInt().coerceAtMost(1700)
-                    val bmp = pdfRender.renderPage(file, page.pdfPageIndex, w)
-                    if (bmp != null) {
-                        _state.update { s ->
-                            s.copy(
-                                bitmaps = s.bitmaps + (page.id to bmp),
-                                versions = s.versions + (page.id to (s.versions[page.id] ?: 0L) + 1L)
-                            )
-                        }
+            pages.forEach { page ->
+                val target = pdfTargetWidth(page, currentZoom)
+                val existing = _state.value.bitmaps[page.id]
+                // Skip when a bitmap of the right tier is already there.
+                if (existing != null && existing.width == target) return@forEach
+                // Skip when a sharper bitmap than requested is cached (zooming out).
+                if (existing != null && existing.width > target && existing.width <= pdfMaxWidth) return@forEach
+                val bmp = pdfRender.renderPage(file, page.pdfPageIndex, target)
+                if (bmp != null) {
+                    _state.update { s ->
+                        s.copy(
+                            bitmaps = s.bitmaps + (page.id to bmp),
+                            versions = s.versions + (page.id to (s.versions[page.id] ?: 0L) + 1L)
+                        )
                     }
                 }
+            }
         }
+    }
+
+    /** Current canvas zoom (kept in sync by the editor screen). */
+    @Volatile var currentZoom: Float = 1f
+        private set
+
+    fun reportZoom(zoom: Float) {
+        val changed = pdfQualityTier(zoom) != pdfQualityTier(currentZoom)
+        currentZoom = zoom
+        if (changed) onZoomChanged(zoom)
     }
 
     fun setCurrentPage(index: Int) {
@@ -347,7 +418,9 @@ class EditorViewModel @Inject constructor(
             eraserPrecise = er.eraserMode == EraserMode.PRECISE,
             penPresets = s.penPresets,
             favoriteColors = s.favoriteColors,
-            toolbarTools = s.toolbarTools
+            toolbarTools = s.toolbarTools,
+            shape = s.shapeConfig,
+            shapePresets = s.shapePresets
         )
     }
 
@@ -355,6 +428,50 @@ class EditorViewModel @Inject constructor(
         val snapshot = currentToolSettings()
         viewModelScope.launch { settingsRepo.setToolSettings(snapshot) }
     }
+
+    // ---------------- shape tool ----------------
+
+    fun setShapeConfig(config: ShapeConfig) {
+        _state.update { it.copy(shapeConfig = config) }
+        persistToolSettings()
+    }
+
+    fun saveShapePreset(name: String) {
+        val c = _state.value.shapeConfig
+        val preset = ShapePresetDto(
+            name = name.ifBlank { c.shapeType.name.lowercase().replace('_', ' ') },
+            type = c.type, color = c.color, strokeWidth = c.strokeWidth,
+            filled = c.filled, fillColor = c.fillColor, fillOpacity = c.fillOpacity
+        )
+        _state.update {
+            it.copy(
+                shapePresets = (listOf(preset) + it.shapePresets.filterNot { p ->
+                    p.type == preset.type && p.color == preset.color && p.filled == preset.filled &&
+                        p.fillColor == preset.fillColor && (p.strokeWidth - preset.strokeWidth).let { d -> d > -0.05f && d < 0.05f }
+                }).take(12)
+            )
+        }
+        persistToolSettings()
+    }
+
+    fun applyShapePreset(preset: ShapePresetDto) {
+        setShapeConfig(
+            ShapeConfig(
+                type = preset.type, color = preset.color, strokeWidth = preset.strokeWidth,
+                filled = preset.filled, fillColor = preset.fillColor, fillOpacity = preset.fillOpacity
+            )
+        )
+    }
+
+    fun deleteShapePreset(name: String) {
+        _state.update { it.copy(shapePresets = it.shapePresets.filterNot { p -> p.name == name }) }
+        persistToolSettings()
+    }
+
+    /** All strokes belonging to the same shape group as [stroke]. */
+    private fun List<StrokeDto>.withGroup(stroke: StrokeDto): List<StrokeDto> =
+        if (stroke.groupId.isEmpty()) listOf(stroke)
+        else filter { it.groupId == stroke.groupId }
 
     // ---------------- strokes ----------------
 
@@ -380,19 +497,24 @@ class EditorViewModel @Inject constructor(
             color = config.color,
             size = config.size,
             alpha = if (isHighlighter) (config.opacity * 255).toInt().coerceIn(20, 250) else 255,
-            points = listOf(point)
+            points = ArrayList<InkPoint>(256).apply { add(point) }
         )
     }
 
     fun strokeMove(point: InkPoint) {
         val cur = liveStroke.value ?: return
-        val last = cur.points.lastOrNull()
+        val pts = cur.points
+        val last = pts.lastOrNull()
         if (last != null) {
             val dx = point.x - last.x
             val dy = point.y - last.y
             if (dx * dx + dy * dy < 0.04f) return
         }
-        liveStroke.value = cur.copy(points = cur.points + point)
+        // Append in place (the live stroke owns a private mutable list): O(1) per
+        // pointer event instead of copying the whole stroke, so very long
+        // strokes never cause GC churn or dropped frames.
+        (pts as? MutableList<InkPoint>)?.add(point)
+        liveStroke.value = cur
     }
 
     fun strokeEnd() {
@@ -409,28 +531,42 @@ class EditorViewModel @Inject constructor(
         currentStrokePageId = null
     }
 
-    /** Commits a shape as one or more strokes in a single undo step. */
-    fun strokeCommitParts(pageId: String, parts: List<List<InkPoint>>) {
-        if (parts.isEmpty()) return
-        val s = _state.value
-        val config = s.penConfigs[Tool.PEN] ?: PenConfig()
-        val toolName = when (config.penType) {
-            PenType.BALLPOINT -> "PEN"
-            PenType.FOUNTAIN -> "PEN_FOUNTAIN"
-            PenType.PENCIL -> "PEN_PENCIL"
-            PenType.BRUSH -> "PEN_BRUSH"
+    /**
+     * Commits a geometric shape drawn from (x1,y1) to (x2,y2) as a group of
+     * strokes: an optional translucent fill polygon plus one or more opaque
+     * constant-width outlines. The whole group is one undo step and is treated
+     * as a single object by the lasso, the eraser, move and recolor.
+     */
+    fun commitShape(pageId: String, type: ShapeType, x1: Float, y1: Float, x2: Float, y2: Float) {
+        val cfg = _state.value.shapeConfig
+        val parts = ShapeGeometry.build(type, x1, y1, x2, y2)
+        val gid = noteStore.newId()
+        val strokes = ArrayList<StrokeDto>()
+        if (type.hasFill && cfg.filled) {
+            parts.fill?.let { poly ->
+                strokes += StrokeDto(
+                    id = noteStore.newId(),
+                    tool = InkTool.SHAPE_FILL,
+                    color = cfg.fillColor,
+                    size = 0f,
+                    alpha = (cfg.fillOpacity * 255).toInt().coerceIn(8, 255),
+                    points = poly,
+                    groupId = gid
+                )
+            }
         }
-        val strokes = parts.map { pts ->
-            StrokeDto(
+        parts.outlines.forEach { poly ->
+            strokes += StrokeDto(
                 id = noteStore.newId(),
-                tool = toolName,
-                color = config.color,
-                size = config.size,
+                tool = InkTool.SHAPE,
+                color = cfg.color,
+                size = cfg.strokeWidth,
                 alpha = 255,
-                points = pts
+                points = poly,
+                groupId = gid
             )
         }
-        commit(UndoOp.ContentAdded(pageId, strokes = strokes))
+        if (strokes.isNotEmpty()) commit(UndoOp.ContentAdded(pageId, strokes = strokes))
     }
 
     // ---------------- eraser ----------------
@@ -445,11 +581,13 @@ class EditorViewModel @Inject constructor(
         if (precisePageId != null && precisePageId != pageId) endErase()
         if (precise) {
             // Precise eraser: cut every hit stroke into its remaining pieces.
-            val hit = content.strokes.filter { InkGeometry.distanceToStroke(x, y, it) <= radius }
-            if (hit.isEmpty()) return
+            // Shapes (outline + fill group) are removed as a whole instead.
+            val hitRaw = content.strokes.filter { InkGeometry.distanceToStroke(x, y, it) <= radius }
+            if (hitRaw.isEmpty()) return
+            val hit = expandGroups(hitRaw, content.strokes)
             val createdIds = preciseCreated.map { it.id }.toHashSet()
             hit.forEach { stroke ->
-                val pieces = splitStrokeAt(stroke, x, y, radius)
+                val pieces = if (stroke.groupId.isNotEmpty()) emptyList() else splitStrokeAt(stroke, x, y, radius)
                 applyRemove(pageId, listOf(stroke))
                 preciseRemovedIds.add(stroke.id)
                 if (stroke.id !in createdIds) preciseOriginals.add(stroke)
@@ -460,8 +598,11 @@ class EditorViewModel @Inject constructor(
             }
             precisePageId = pageId
         } else {
-            // Stroke eraser: removes whole strokes it touches.
-            val hit = content.strokes.filter { InkGeometry.distanceToStroke(x, y, it) <= radius }
+            // Stroke eraser: removes whole strokes it touches (shapes are atomic).
+            val hit = expandGroups(
+                content.strokes.filter { InkGeometry.distanceToStroke(x, y, it) <= radius },
+                content.strokes
+            )
             if (hit.isEmpty()) return
             applyRemove(pageId, hit)
             val existing = eraseOp
@@ -472,6 +613,13 @@ class EditorViewModel @Inject constructor(
                 UndoOp.ContentRemoved(pageId, strokes = hit)
             }
         }
+    }
+
+    /** Expands hit strokes to their full shape groups (fill + outlines). */
+    private fun expandGroups(hit: List<StrokeDto>, all: List<StrokeDto>): List<StrokeDto> {
+        val groups = hit.map { it.groupId }.filter { it.isNotEmpty() }.toSet()
+        if (groups.isEmpty()) return hit
+        return all.filter { it in hit || (it.groupId.isNotEmpty() && it.groupId in groups) }
     }
 
     /** Pieces left after removing points within the erase circle. */
@@ -545,7 +693,10 @@ class EditorViewModel @Inject constructor(
             return
         }
         val content = _state.value.contents[pageId] ?: return
-        val selStrokes = content.strokes.filter { InkGeometry.strokeInLasso(it, poly) }.map { it.id }
+        val selStrokes = expandGroups(
+            content.strokes.filter { InkGeometry.strokeInLasso(it, poly) },
+            content.strokes
+        ).map { it.id }
         val selTexts = content.texts.filter { t ->
             val m = PagePainter.measureText(t)
             InkGeometry.polygonContains(poly, t.x + m[0] / 2f, t.y + m[1] / 2f) ||
@@ -602,10 +753,13 @@ class EditorViewModel @Inject constructor(
         val pageId = s.selectedPageId ?: return
         val content = s.contents[pageId] ?: return
         val off = 14f
+        val groupMap = HashMap<String, String>()
         val strokes = content.strokes.filter { it.id in s.selection }.map {
+            val gid = if (it.groupId.isEmpty()) "" else groupMap.getOrPut(it.groupId) { noteStore.newId() }
             it.copy(
                 id = noteStore.newId(),
-                points = it.points.map { p -> p.copy(x = p.x + off, y = p.y + off) }
+                points = it.points.map { p -> p.copy(x = p.x + off, y = p.y + off) },
+                groupId = gid
             )
         }
         val texts = content.texts.filter { it.id in s.selection }.map {
@@ -673,7 +827,9 @@ class EditorViewModel @Inject constructor(
                 }
             }
 
-            if (s.tool != Tool.TEXT_SELECT) return@launch
+            // Long-press with a finger selects text with any tool active
+            // (Notewise-style); a plain tap needs the dedicated text tool.
+            if (!longPress && s.tool != Tool.TEXT_SELECT) return@launch
 
             // 2) PDF text layer (real words with positions) / OCR results
             val page = s.pages.firstOrNull { it.id == pageId } ?: return@launch
@@ -960,6 +1116,58 @@ class EditorViewModel @Inject constructor(
         }
     }
 
+    /** Deletes several pages at once (single undo step, indices in current order). */
+    fun deletePages(indices: List<Int>) {
+        viewModelScope.launch {
+            val pages = _state.value.pages
+            val sorted = indices.distinct().sortedDescending().filter { it in pages.indices }
+            if (sorted.isEmpty()) return@launch
+            if (pages.size - sorted.size < 1) return@launch
+            val removed = ArrayList<Pair<PageEntity, Int>>()
+            sorted.forEach { idx ->
+                val page = pages[idx]
+                repo.deletePageEntity(page)
+                removed.add(page to idx)
+                _state.update { s ->
+                    s.copy(pages = s.pages.filter { it.id != page.id })
+                }
+            }
+            _state.update { s ->
+                s.copy(currentPage = s.currentPage.coerceIn(0, (s.pages.size - 1).coerceAtLeast(0)))
+            }
+            pushUndo(UndoOp.PagesRemoved(removed.sortedBy { it.second }.map { it.first }))
+        }
+    }
+
+    /** Duplicates the given pages (copies their content too), inserting after them. */
+    fun duplicatePages(indices: List<Int>) {
+        viewModelScope.launch {
+            val s = _state.value
+            val sorted = indices.distinct().sorted()
+            if (sorted.isEmpty()) return@launch
+            val added = ArrayList<Pair<PageEntity, PageContentDto>>()
+            // Work on a growing list so indexes stay valid.
+            var list = ArrayList<PageEntity>(s.pages)
+            sorted.forEach { idx ->
+                val page = list.getOrNull(idx) ?: return@forEach
+                val content = s.contents[page.id] ?: PageContentDto.EMPTY
+                val copy = repo.duplicatePage(page)
+                noteStore.saveAll(notebookId, mapOf(copy.id to content))
+                list.add((idx + 1).coerceAtMost(list.size), copy)
+                added.add(copy to content)
+            }
+            val reindexed = list.mapIndexed { i, p -> p.copy(pageIndex = i) }
+            repo.reorderPages(reindexed)
+            _state.update { st ->
+                st.copy(
+                    pages = reindexed,
+                    contents = st.contents + added.associate { it.first.id to it.second },
+                    versions = st.versions + added.associate { it.first.id to 1L }
+                )
+            }
+        }
+    }
+
     fun movePage(from: Int, to: Int) {
         viewModelScope.launch {
             val s = _state.value
@@ -1154,6 +1362,15 @@ class EditorViewModel @Inject constructor(
                 repo.deletePageEntity(op.page)
                 _state.update { s -> s.copy(pages = s.pages.filter { it.id != op.page.id }) }
             }
+            is UndoOp.PagesRemoved -> viewModelScope.launch {
+                op.pages.forEach { page ->
+                    repo.deletePageEntity(page)
+                    _state.update { s -> s.copy(pages = s.pages.filter { it.id != page.id }) }
+                }
+                _state.update { s ->
+                    s.copy(currentPage = s.currentPage.coerceIn(0, (s.pages.size - 1).coerceAtLeast(0)))
+                }
+            }
             is UndoOp.TemplateChanged -> applyTemplate(op.pageId, op.new)
             is UndoOp.ItemsRecolored -> applyRecolor(
                 op.pageId, op.oldStrokes, op.newStrokes, op.oldTexts, op.newTexts
@@ -1182,6 +1399,18 @@ class EditorViewModel @Inject constructor(
                         pages = (s.pages + op.page).sortedBy { it.pageIndex },
                         versions = s.versions + (op.page.id to (s.versions[op.page.id] ?: 0L) + 1L)
                     )
+                }
+            }
+            is UndoOp.PagesRemoved -> viewModelScope.launch {
+                // Re-insert in ascending original order so index shifting replays correctly.
+                op.pages.sortedBy { it.pageIndex }.forEach { page ->
+                    repo.insertPageEntity(page)
+                    _state.update { s ->
+                        s.copy(
+                            pages = (s.pages + page).sortedBy { it.pageIndex },
+                            versions = s.versions + (page.id to (s.versions[page.id] ?: 0L) + 1L)
+                        )
+                    }
                 }
             }
             is UndoOp.TemplateChanged -> applyTemplate(op.pageId, op.old)

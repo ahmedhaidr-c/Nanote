@@ -18,15 +18,28 @@ import javax.inject.Singleton
 data class WordBox(
     val text: String,
     val x0: Float,
-    val y0: Float,      // top of the line
+    val y0: Float,      // top of the glyphs
     val x1: Float,
-    val y1: Float,     // bottom of the line
+    val y1: Float,     // bottom of the glyphs
     val lineTop: Float,
     val lineBottom: Float,
     val lineIndex: Int
 ) {
     val midY: Float get() = (lineTop + lineBottom) / 2f
     val midX: Float get() = (x0 + x1) / 2f
+}
+
+/**
+ * Vertical glyph extents of a text run, derived from the embedded font's
+ * ascent / descent so that selection bands hug the visible glyphs instead of
+ * the nominal em box (which is visibly taller than the text). Falls back to
+ * typical proportions when the font has no descriptor.
+ */
+internal fun glyphExtents(baselineY: Float, fontSize: Float, ascent: Float?, descent: Float?): Pair<Float, Float> {
+    val fs = fontSize.coerceAtLeast(1f)
+    val asc = (ascent ?: fs * 0.78f).coerceIn(fs * 0.55f, fs * 1.05f)
+    val desc = (descent ?: -fs * 0.22f).coerceIn(-fs * 0.45f, -fs * 0.08f)
+    return (baselineY - asc) to (baselineY - desc)
 }
 
 /**
@@ -87,18 +100,23 @@ class PdfTextExtractor @Inject constructor(
                     var endX = 0f
                     var fontSize = 0f
                     var baselineY = 0f
+                    var topY = Float.MAX_VALUE
+                    var bottomY = -Float.MAX_VALUE
                     fun flush() {
                         val word = current.toString().trim()
                         if (word.isNotEmpty() && startX >= 0f) {
+                            // Small horizontal padding so the band visually
+                            // covers the glyphs (advance widths exclude side bearings).
+                            val pad = 0.8f
                             out.add(
                                 WordBox(
                                     text = word,
-                                    x0 = startX,
-                                    y0 = baselineY - fontSize,
-                                    x1 = endX,
-                                    y1 = baselineY,
-                                    lineTop = baselineY - fontSize,
-                                    lineBottom = baselineY,
+                                    x0 = startX - pad,
+                                    y0 = topY,
+                                    x1 = endX + pad,
+                                    y1 = bottomY,
+                                    lineTop = topY,
+                                    lineBottom = bottomY,
                                     lineIndex = 0
                                 )
                             )
@@ -106,6 +124,8 @@ class PdfTextExtractor @Inject constructor(
                         current = StringBuilder()
                         startX = -1f
                         fontSize = 0f
+                        topY = Float.MAX_VALUE
+                        bottomY = -Float.MAX_VALUE
                     }
                     positions.forEach { tp ->
                         val str = tp.unicode ?: return@forEach
@@ -115,9 +135,17 @@ class PdfTextExtractor @Inject constructor(
                             } else {
                                 if (current.isEmpty()) {
                                     startX = tp.xDirAdj
-                                    baselineY = tp.yDirAdj
                                     fontSize = tp.fontSizeInPt
                                 }
+                                baselineY = tp.yDirAdj
+                                val desc = runCatching { tp.font?.fontDescriptor }.getOrNull()
+                                val (t, b) = glyphExtents(
+                                    tp.yDirAdj, tp.fontSizeInPt,
+                                    runCatching { desc?.ascent }.getOrNull(),
+                                    runCatching { desc?.descent }.getOrNull()
+                                )
+                                if (t < topY) topY = t
+                                if (b > bottomY) bottomY = b
                                 endX = tp.xDirAdj + tp.widthDirAdj
                                 if (tp.fontSizeInPt > fontSize) fontSize = tp.fontSizeInPt
                                 current.append(ch)

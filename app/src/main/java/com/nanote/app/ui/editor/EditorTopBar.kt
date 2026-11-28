@@ -1,5 +1,3 @@
-@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
-
 package com.nanote.app.ui.editor
 
 import androidx.compose.animation.animateColorAsState
@@ -9,12 +7,13 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AutoDelete
@@ -47,7 +46,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -55,9 +57,10 @@ import com.nanote.app.R
 import com.nanote.app.ui.editor.EditorViewModel.SaveState
 
 /**
- * Professional floating top bar for the editor workspace:
- * back, notebook title (tap to rename), autosave indicator,
- * undo / redo, document search, page thumbnails toggle and an overflow menu.
+ * Compact app bar docked to the very top edge of the screen (behind the status
+ * bar). It is only 46 dp tall so the document keeps the maximum reading area,
+ * yet carries everything: back, title (tap to rename), page indicator,
+ * autosave state, undo / redo, search, page overview and the overflow menu.
  */
 @Composable
 fun EditorTopBar(
@@ -67,14 +70,14 @@ fun EditorTopBar(
     canUndo: Boolean,
     canRedo: Boolean,
     saveState: SaveState,
-    thumbnailsVisible: Boolean,
+    pagesPopupOpen: Boolean,
     toolbarAtTop: Boolean,
     onBack: () -> Unit,
     onRename: () -> Unit,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onSearch: () -> Unit,
-    onToggleThumbnails: () -> Unit,
+    onOpenPages: () -> Unit,
     onTemplate: () -> Unit,
     onExportPdf: () -> Unit,
     onExportPng: () -> Unit,
@@ -84,22 +87,35 @@ fun EditorTopBar(
     modifier: Modifier = Modifier
 ) {
     var moreOpen by remember { mutableStateOf(false) }
+    val barHeight = 46.dp
+    val hairline = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
 
     Surface(
         color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(20.dp),
-        shadowElevation = 6.dp,
-        border = androidx.compose.foundation.BorderStroke(
-            1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
-        ),
+        tonalElevation = 1.dp,
+        shadowElevation = 2.dp,
         modifier = modifier
-            .padding(horizontal = 10.dp)
             .fillMaxWidth()
+            .drawBehind {
+                // hairline separator between the bar and the document
+                drawLine(
+                    color = hairline,
+                    start = Offset(0f, size.height),
+                    end = Offset(size.width, size.height),
+                    strokeWidth = 1f
+                )
+            }
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+            horizontalArrangement = Arrangement.spacedBy(0.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                // The bar surface extends behind the status bar; only the
+                // controls are pushed below it (edge-to-edge look).
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .height(barHeight)
+                .padding(start = 2.dp, end = 4.dp)
         ) {
             TopBarIcon(
                 icon = Icons.AutoMirrored.Rounded.ArrowBack,
@@ -107,49 +123,46 @@ fun EditorTopBar(
                 onClick = onBack
             )
 
-            // Title + page indicator + autosave state
-            Column(
+            // Title + page indicator + autosave state (single compact line)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier
                     .weight(1f)
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(androidx.compose.foundation.shape.RoundedCornerShape(10.dp))
                     .clickable(onClick = onRename)
-                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                    .padding(horizontal = 6.dp, vertical = 6.dp)
             ) {
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleSmall,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
                 )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = stringResource(
-                            R.string.page_indicator,
-                            (currentPage + 1).coerceAtLeast(1),
-                            pageCount.coerceAtLeast(1)
-                        ),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                Text(
+                    text = stringResource(
+                        R.string.page_indicator,
+                        (currentPage + 1).coerceAtLeast(1),
+                        pageCount.coerceAtLeast(1)
+                    ),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                val tint = MaterialTheme.colorScheme.primary
+                if (saveState == SaveState.PENDING) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(12.dp),
+                        strokeWidth = 1.5.dp,
+                        color = tint
                     )
-                    // autosave indicator
-                    val tint = MaterialTheme.colorScheme.primary
-                    if (saveState == SaveState.PENDING) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(10.dp),
-                            strokeWidth = 1.5.dp,
-                            color = tint
-                        )
-                    } else {
-                        Icon(
-                            Icons.Rounded.CloudDone,
-                            contentDescription = stringResource(R.string.autosaved),
-                            tint = tint,
-                            modifier = Modifier.size(11.dp)
-                        )
-                    }
+                } else {
+                    Icon(
+                        Icons.Rounded.CloudDone,
+                        contentDescription = stringResource(R.string.autosaved),
+                        tint = tint.copy(alpha = 0.8f),
+                        modifier = Modifier.size(14.dp)
+                    )
                 }
             }
 
@@ -173,8 +186,8 @@ fun EditorTopBar(
             TopBarIcon(
                 icon = Icons.Rounded.ViewAgenda,
                 desc = stringResource(R.string.page_thumbnails),
-                onClick = onToggleThumbnails,
-                selected = thumbnailsVisible
+                onClick = onOpenPages,
+                selected = pagesPopupOpen
             )
 
             Box {
@@ -195,7 +208,14 @@ fun EditorTopBar(
                         onClick = { moreOpen = false; onTemplate() }
                     )
                     DropdownMenuItem(
-                        text = { Text(stringResource(R.string.move_toolbar, stringResource(if (toolbarAtTop) R.string.bottom else R.string.top))) },
+                        text = {
+                            Text(
+                                stringResource(
+                                    R.string.move_toolbar,
+                                    stringResource(if (toolbarAtTop) R.string.bottom else R.string.top)
+                                )
+                            )
+                        },
                         leadingIcon = { Icon(Icons.Rounded.SwapVert, null) },
                         onClick = { moreOpen = false; onMoveToolbar() }
                     )
@@ -229,7 +249,7 @@ fun EditorTopBar(
 
 @Composable
 private fun TopBarIcon(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     desc: String,
     onClick: () -> Unit,
     enabled: Boolean = true,
@@ -248,7 +268,7 @@ private fun TopBarIcon(
         contentAlignment = Alignment.Center,
         modifier = Modifier
             .size(40.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(androidx.compose.foundation.shape.RoundedCornerShape(11.dp))
             .background(bg)
             .clickable(enabled = enabled, onClick = onClick)
     ) {

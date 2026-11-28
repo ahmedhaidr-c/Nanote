@@ -72,9 +72,13 @@ class PdfOps @Inject constructor(
                     i + 1
                 ).create()
                 val p = doc.startPage(info)
-                PagePainter.drawPageContent(p.canvas, page, content) { rel ->
-                    noteStore.decodeImage(notebookId, rel)
-                }
+                // The platform PDF canvas is a software recorder: highlighters are
+                // flattened through their uniform-alpha layer (no MULTIPLY blend).
+                PagePainter.drawPageContent(
+                    p.canvas, page, content,
+                    imageLoader = { rel -> noteStore.decodeImage(notebookId, rel) },
+                    multiplyHighlighter = false
+                )
                 doc.finishPage(p)
             }
             doc.writeTo(out.outputStream())
@@ -106,11 +110,14 @@ class PdfOps @Inject constructor(
                 val paint = Paint().apply { isFilterBitmap = true }
                 canvas.drawBitmap(pbmp, null, RectF(0f, 0f, page.width, page.height), paint)
             }
-            PagePainter.drawInkOnly(canvas, content) { rel -> noteStore.decodeImage(notebookId, rel) }
+            PagePainter.drawInkOnly(
+                canvas, content, imageLoader = { rel -> noteStore.decodeImage(notebookId, rel) }
+            )
         } else {
-            PagePainter.drawPageContent(canvas, page, content) { rel ->
-                noteStore.decodeImage(notebookId, rel)
-            }
+            PagePainter.drawPageContent(
+                canvas, page, content,
+                imageLoader = { rel -> noteStore.decodeImage(notebookId, rel) }
+            )
         }
 
         val out = File(outDir, "page_$pageNumber.png")
@@ -152,9 +159,9 @@ class PdfOps @Inject constructor(
                 val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
                 val canvas = Canvas(bmp)
                 canvas.scale(scale, scale)
-                PagePainter.drawInkOnly(canvas, content) { rel ->
-                    noteStore.decodeImage(notebookId, rel)
-                }
+                PagePainter.drawInkOnly(
+                    canvas, content, imageLoader = { rel -> noteStore.decodeImage(notebookId, rel) }
+                )
 
                 val img = LosslessFactory.createFromImage(doc, bmp)
                 PDPageContentStream(
@@ -191,9 +198,12 @@ class PdfOps @Inject constructor(
                 val paint = Paint().apply { isFilterBitmap = true }
                 p.canvas.drawBitmap(bmp, null, RectF(0f, 0f, widthPt.toFloat(), heightPt.toFloat()), paint)
             }
-            PagePainter.drawInkOnly(p.canvas, contents[pg.id] ?: PageContentDto.EMPTY) { rel ->
-                noteStore.decodeImage(notebookId, rel)
-            }
+            PagePainter.drawInkOnly(
+                p.canvas,
+                contents[pg.id] ?: PageContentDto.EMPTY,
+                imageLoader = { rel -> noteStore.decodeImage(notebookId, rel) },
+                multiplyHighlighter = false
+            )
             doc.finishPage(p)
         }
         doc.writeTo(out.outputStream())

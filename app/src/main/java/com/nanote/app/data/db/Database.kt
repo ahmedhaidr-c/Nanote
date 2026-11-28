@@ -44,6 +44,8 @@ data class NotebookEntity(
     val pdfPath: String? = null,
     val pageCount: Int = 0,
     val favorite: Boolean = false,
+    /** Non-zero when the notebook sits in the bin (soft delete). */
+    val deletedAt: Long = 0L,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
     val currentPageIndex: Int = 0
@@ -95,14 +97,23 @@ interface FolderDao {
 
 @Dao
 interface NotebookDao {
-    @Query("SELECT * FROM notebooks ORDER BY updatedAt DESC")
+    @Query("SELECT * FROM notebooks WHERE deletedAt = 0 ORDER BY updatedAt DESC")
     fun observeAll(): Flow<List<NotebookEntity>>
 
-    @Query("SELECT * FROM notebooks WHERE favorite = 1 ORDER BY updatedAt DESC")
+    @Query("SELECT * FROM notebooks WHERE deletedAt > 0 ORDER BY deletedAt DESC")
+    fun observeDeleted(): Flow<List<NotebookEntity>>
+
+    @Query("SELECT * FROM notebooks WHERE favorite = 1 AND deletedAt = 0 ORDER BY updatedAt DESC")
     fun observeFavorites(): Flow<List<NotebookEntity>>
 
-    @Query("SELECT * FROM notebooks WHERE title LIKE '%' || :query || '%' ORDER BY updatedAt DESC")
+    @Query("SELECT * FROM notebooks WHERE title LIKE '%' || :query || '%' AND deletedAt = 0 ORDER BY updatedAt DESC")
     fun search(query: String): Flow<List<NotebookEntity>>
+
+    @Query("SELECT * FROM notebooks WHERE deletedAt = 0")
+    suspend fun allActive(): List<NotebookEntity>
+
+    @Query("SELECT * FROM notebooks WHERE deletedAt > 0")
+    suspend fun allDeleted(): List<NotebookEntity>
 
     @Query("SELECT * FROM notebooks WHERE id = :id")
     suspend fun byId(id: String): NotebookEntity?
@@ -124,6 +135,12 @@ interface NotebookDao {
 
     @Query("DELETE FROM notebooks WHERE id = :id")
     suspend fun delete(id: String)
+
+    @Query("DELETE FROM notebooks WHERE deletedAt > 0")
+    suspend fun purgeDeleted()
+
+    @Query("UPDATE notebooks SET deletedAt = :at WHERE id = :id")
+    suspend fun setDeletedAt(id: String, at: Long)
 
     @Query("UPDATE notebooks SET folderId = :folderId WHERE id = :id")
     suspend fun moveToFolder(id: String, folderId: String?)
@@ -184,9 +201,16 @@ val MIGRATION_1_2 = object : Migration(1, 2) {
     }
 }
 
+/** Adds notebooks.deletedAt (bin / soft delete) without touching existing data. */
+val MIGRATION_2_3 = object : Migration(2, 3) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE notebooks ADD COLUMN deletedAt INTEGER NOT NULL DEFAULT 0")
+    }
+}
+
 @Database(
     entities = [FolderEntity::class, NotebookEntity::class, PageEntity::class],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {

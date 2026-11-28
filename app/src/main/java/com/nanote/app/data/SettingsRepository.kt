@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import dagger.hilt.android.qualifiers.ApplicationContext
 import com.nanote.app.domain.PenPresetDto
+import com.nanote.app.domain.ShapeConfig
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.Serializable
@@ -29,7 +30,7 @@ data class AppSettings(
     val defaultPenSize: Float = 2.4f
 )
 
-/** Persisted per-tool editor configuration (pen/highlighter/eraser + presets). */
+/** Persisted per-tool editor configuration (pen/highlighter/eraser/shapes + presets). */
 @Serializable
 data class ToolSettings(
     val penColor: Long = 0xFF2563EB,
@@ -42,7 +43,11 @@ data class ToolSettings(
     val eraserPrecise: Boolean = false,
     val penPresets: List<PenPresetDto> = emptyList(),
     val favoriteColors: List<Long> = emptyList(),
-    val toolbarTools: List<String> = DEFAULT_TOOLBAR
+    val toolbarTools: List<String> = DEFAULT_TOOLBAR,
+    /** Last used shape configuration (type, outline, fill). */
+    val shape: ShapeConfig = ShapeConfig(),
+    /** User-saved shape presets. */
+    val shapePresets: List<ShapePresetDto> = emptyList()
 ) {
     companion object {
         /** Default floating-toolbar order (ids of customizable tools). */
@@ -51,6 +56,18 @@ data class ToolSettings(
         )
     }
 }
+
+/** Saved shape preset (name + shape configuration). */
+@Serializable
+data class ShapePresetDto(
+    val name: String,
+    val type: String,
+    val color: Long,
+    val strokeWidth: Float,
+    val filled: Boolean,
+    val fillColor: Long,
+    val fillOpacity: Float
+)
 
 /** Persisted editor appearance preferences. */
 @Serializable

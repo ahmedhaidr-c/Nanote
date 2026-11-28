@@ -29,7 +29,7 @@
     <string name="folder_name">Folder name</string>
     <string name="no_folder">No folder</string>
     <string name="delete_notebook_title">Delete notebook?</string>
-    <string name="delete_notebook_msg">"%1$s" and all of its pages will be permanently deleted.</string>
+    <string name="delete_notebook_msg">"%1$s" will be moved to the bin. You can restore it later from the Bin tab.</string>
     <string name="delete_folder_title">Delete folder?</string>
     <string name="delete_folder_msg">Notebooks in this folder will move to All notes.</string>
     <string name="empty_title">Nothing here yet</string>
@@ -200,4 +200,52 @@
     <string name="ai_assistant_none">None (hide Ask AI)</string>
     <string name="ai_none">None</string>
     <string name="ai_not_installed">Not installed</string>
+
+    <!-- v1.3.0: library tabs / bin / FAB -->
+    <string name="nav_bin">Bin</string>
+    <string name="add_item">Add</string>
+    <string name="create_inside_folder">Created inside this folder</string>
+    <string name="create_new_note_desc">Blank, lined, grid or dotted</string>
+    <string name="import_pdf_desc">Open a PDF and annotate it</string>
+    <string name="new_folder_desc">Organise your notes</string>
+    <string name="moved_to_bin">Moved to bin</string>
+    <string name="move_to_bin">Move to bin</string>
+    <string name="search_results">Results</string>
+    <string name="notes_in_folder">Notes</string>
+    <string name="folder_empty_title">This folder is empty</string>
+    <string name="folder_empty_desc">Create a note or import a PDF into this folder.</string>
+    <string name="favorites_subtitle">%1$d favourites</string>
+    <string name="bin_subtitle">%1$d items</string>
+    <string name="bin_hint">Items in the bin can be restored or deleted permanently.</string>
+    <string name="bin_empty_title">Bin is empty</string>
+    <string name="bin_empty_desc">Deleted notes stay here until you remove them permanently.</string>
+    <string name="restore">Restore</string>
+    <string name="delete_forever">Delete forever</string>
+    <string name="empty_bin">Empty bin</string>
+    <string name="empty_bin_confirm">All notes in the bin will be deleted permanently. This cannot be undone.</string>
+    <!-- v1.3.0: pages popup -->
+    <string name="pages_selected_n">%1$d selected</string>
+    <string name="pages_select_hint">Tap pages to select or deselect them.</string>
+    <string name="delete_selected_pages">Delete selected pages</string>
+    <string name="delete_selected_pages_msg">Delete %1$d pages? You can undo this.</string>
+    <string name="reorder_pages">Reorder pages</string>
+    <!-- v1.3.0: shapes -->
+    <string name="shape_rounded_rect">Rounded</string>
+    <string name="shape_triangle">Triangle</string>
+    <string name="shape_right_triangle">Right angle</string>
+    <string name="shape_diamond">Diamond</string>
+    <string name="shape_pentagon">Pentagon</string>
+    <string name="shape_hexagon">Hexagon</string>
+    <string name="shape_star">Star</string>
+    <string name="shape_parallelogram">Parallelogram</string>
+    <string name="shape_trapezoid">Trapezoid</string>
+    <string name="shape_heart">Heart</string>
+    <string name="shape_bubble">Callout</string>
+    <string name="shape_cylinder">Cylinder</string>
+    <string name="shape_cube">Cube</string>
+    <string name="shape_outline_color">Outline colour</string>
+    <string name="shape_fill">Fill shape</string>
+    <string name="shape_fill_desc">Opaque outline, translucent interior</string>
+    <string name="shape_fill_color">Fill colour</string>
+    <string name="shape_fill_opacity">Fill opacity</string>
 </resources>

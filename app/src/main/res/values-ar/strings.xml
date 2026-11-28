@@ -29,7 +29,7 @@
     <string name="folder_name">اسم المجلد</string>
     <string name="no_folder">بدون مجلد</string>
     <string name="delete_notebook_title">حذف الدفتر؟</string>
-    <string name="delete_notebook_msg">سيتم حذف "%1$s" وجميع صفحاته نهائياً.</string>
+    <string name="delete_notebook_msg">سيتم نقل "%1$s" إلى السلة. يمكنك استعادته لاحقاً من تبويب السلة.</string>
     <string name="delete_folder_title">حذف المجلد؟</string>
     <string name="delete_folder_msg">سيتم نقل الدفاتر إلى كل الملاحظات.</string>
     <string name="empty_title">لا يوجد شيء هنا بعد</string>
@@ -200,4 +200,52 @@
     <string name="ai_assistant_none">بدون (إخفاء زر الاسأل)</string>
     <string name="ai_none">بدون</string>
     <string name="ai_not_installed">غير مثبت</string>
+
+    <!-- v1.3.0: تبويبات المكتبة / السلة / زر الإضافة -->
+    <string name="nav_bin">السلة</string>
+    <string name="add_item">إضافة</string>
+    <string name="create_inside_folder">يُنشأ داخل هذا المجلد</string>
+    <string name="create_new_note_desc">بيضاء، مسطرة، شبكية أو منقّطة</string>
+    <string name="import_pdf_desc">افتح ملف PDF وعلّق عليه</string>
+    <string name="new_folder_desc">نظّم ملاحظاتك</string>
+    <string name="moved_to_bin">تم النقل إلى السلة</string>
+    <string name="move_to_bin">نقل إلى السلة</string>
+    <string name="search_results">النتائج</string>
+    <string name="notes_in_folder">الملاحظات</string>
+    <string name="folder_empty_title">هذا المجلد فارغ</string>
+    <string name="folder_empty_desc">أنشئ ملاحظة أو استورد ملف PDF إلى هذا المجلد.</string>
+    <string name="favorites_subtitle">%1$d مفضلة</string>
+    <string name="bin_subtitle">%1$d عنصر</string>
+    <string name="bin_hint">يمكن استعادة العناصر في السلة أو حذفها نهائياً.</string>
+    <string name="bin_empty_title">السلة فارغة</string>
+    <string name="bin_empty_desc">تبقى الملاحظات المحذوفة هنا حتى تتم إزالتها نهائياً.</string>
+    <string name="restore">استعادة</string>
+    <string name="delete_forever">حذف نهائي</string>
+    <string name="empty_bin">إفراغ السلة</string>
+    <string name="empty_bin_confirm">سيتم حذف جميع ملاحظات السلة نهائياً. لا يمكن التراجع عن ذلك.</string>
+    <!-- v1.3.0: نافذة الصفحات -->
+    <string name="pages_selected_n">تم تحديد %1$d</string>
+    <string name="pages_select_hint">اضغط على الصفحات لتحديدها أو إلغاء تحديدها.</string>
+    <string name="delete_selected_pages">حذف الصفحات المحددة</string>
+    <string name="delete_selected_pages_msg">حذف %1$d صفحة؟ يمكنك التراجع عن ذلك.</string>
+    <string name="reorder_pages">إعادة ترتيب الصفحات</string>
+    <!-- v1.3.0: الأشكال -->
+    <string name="shape_rounded_rect">مستطيل دائري</string>
+    <string name="shape_triangle">مثلث</string>
+    <string name="shape_right_triangle">مثلث قائم</string>
+    <string name="shape_diamond">معيّن</string>
+    <string name="shape_pentagon">خماسي</string>
+    <string name="shape_hexagon">سداسي</string>
+    <string name="shape_star">نجمة</string>
+    <string name="shape_parallelogram">متوازي أضلاع</string>
+    <string name="shape_trapezoid">شبه منحرف</string>
+    <string name="shape_heart">قلب</string>
+    <string name="shape_bubble">فقاعة كلام</string>
+    <string name="shape_cylinder">أسطوانة</string>
+    <string name="shape_cube">مكعب</string>
+    <string name="shape_outline_color">لون الحدود</string>
+    <string name="shape_fill">تعبئة الشكل</string>
+    <string name="shape_fill_desc">حدود عادية وداخل شفاف</string>
+    <string name="shape_fill_color">لون التعبئة</string>
+    <string name="shape_fill_opacity">شفافية التعبئة</string>
 </resources>
