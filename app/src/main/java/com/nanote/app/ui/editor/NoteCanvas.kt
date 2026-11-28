@@ -4,6 +4,7 @@ import android.graphics.Picture
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -62,6 +63,8 @@ data class NoteCanvasCallbacks(
     val endSelectionMove: () -> Unit = {},
     val onTap: (String, Float, Float) -> Unit = { _, _, _ -> },
     val onLassoTap: () -> Unit = {},
+    /** Text selection: tap / long-press on a page at page-local coords. */
+    val onTextTap: (String, Float, Float, Boolean) -> Unit = { _, _, _, _ -> },
     val onVisiblePages: (Set<String>) -> Unit = {},
     val onCurrentPage: (Int) -> Unit = {},
     val imageDecoder: (String) -> android.graphics.Bitmap? = { null }
@@ -200,6 +203,8 @@ fun NoteCanvas(
     val borderColor = androidx.compose.material3.MaterialTheme.colorScheme.outlineVariant
     val lassoColor = androidx.compose.material3.MaterialTheme.colorScheme.primary
     val selectionColor = androidx.compose.material3.MaterialTheme.colorScheme.primary
+
+    val toolState = rememberUpdatedState(state.tool)
 
     Canvas(
         modifier = modifier
@@ -440,6 +445,33 @@ fun NoteCanvas(
                         else -> Unit
                     }
                 }
+            }
+            // ---- Text selection taps / long-presses ----
+            // A dedicated gesture layer (same technique Compose itself uses for
+            // its long-press timeouts). It never interferes with drawing:
+            // taps/long-presses only act when the tool is TEXT_SELECT (or a
+            // long-press over a text element with the TEXT tool). Any drag
+            // still pans/zooms through the main gesture handler above.
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onTap = { pos ->
+                        if (toolState.value == Tool.TEXT_SELECT) {
+                            val cp = zoom.screenToContent(pos)
+                            val pg = layoutState.value.pageAt(cp.x, cp.y) ?: return@detectTapGestures
+                            val t = layoutState.value.topOf(pg.id) ?: 0f
+                            cb.value.onTextTap(pg.id, cp.x, cp.y - t, false)
+                        }
+                    },
+                    onLongPress = { pos ->
+                        val tool = toolState.value
+                        if (tool == Tool.TEXT_SELECT || tool == Tool.TEXT) {
+                            val cp = zoom.screenToContent(pos)
+                            val pg = layoutState.value.pageAt(cp.x, cp.y) ?: return@detectTapGestures
+                            val t = layoutState.value.topOf(pg.id) ?: 0f
+                            cb.value.onTextTap(pg.id, cp.x, cp.y - t, true)
+                        }
+                    }
+                )
             }
     ) {
         drawRect(color = chromeColor, size = size)
