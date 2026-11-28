@@ -113,13 +113,30 @@ fun TextElementDialog(
     )
 }
 
-/** Template chooser for the current page. */
+/** Template chooser for the current page: paper type, size and background color. */
 @Composable
 fun TemplateDialog(
     current: String,
+    currentWidth: Float,
+    currentHeight: Float,
+    currentBg: Long,
+    isPdfPage: Boolean,
     onDismiss: () -> Unit,
-    onSelect: (String) -> Unit
+    onSelect: (String) -> Unit,
+    onSize: (Float, Float) -> Unit,
+    onBgColor: (Long) -> Unit
 ) {
+    // Paper sizes: name to (width, height) in PDF points.
+    data class PaperSize(val label: String, val w: Float, val h: Float)
+    val sizes = listOf(
+        PaperSize("A4", 595f, 842f),
+        PaperSize("A5", 420f, 595f),
+        PaperSize("B5", 498f, 709f),
+        PaperSize("Letter", 612f, 792f),
+        PaperSize("Legal", 612f, 1008f)
+    )
+    val matchedSize = sizes.firstOrNull { kotlin.math.abs(it.w - currentWidth) < 1f && kotlin.math.abs(it.h - currentHeight) < 1f }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.template)) },
@@ -151,11 +168,60 @@ fun TemplateDialog(
                         )
                     }
                 }
+
+                if (!isPdfPage) {
+                    // Paper size
+                    Text(
+                        stringResource(R.string.paper_size),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        sizes.forEach { s ->
+                            val selected = matchedSize?.label == s.label
+                            Surface(
+                                shape = MaterialTheme.shapes.small,
+                                color = if (selected) MaterialTheme.colorScheme.primaryContainer
+                                else MaterialTheme.colorScheme.surfaceVariant,
+                                onClick = { onSize(s.w, s.h) },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(
+                                    s.label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (selected) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp).fillMaxWidth(),
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                                )
+                            }
+                        }
+                    }
+
+                    // Background color
+                    Text(
+                        stringResource(R.string.paper_color),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        com.nanote.app.ink.PagePainter.paperColors.forEach { c ->
+                            val selected = c == currentBg || (currentBg < 0L && c == 0xFFFFFFFFL)
+                            Box(
+                                modifier = Modifier
+                                    .size(if (selected) 30.dp else 26.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(c))
+                                    .clickable { onBgColor(c) }
+                            )
+                        }
+                    }
+                }
             }
         },
         confirmButton = {},
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.close)) }
         }
     )
 }

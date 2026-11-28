@@ -124,3 +124,37 @@ MIT
 - Long-press context menu: open / rename / duplicate / move to folder /
   favorite / share as PDF / delete.
 - Redesigned empty states with call-to-action buttons.
+
+---
+
+## v1.2.0 — Text Selection & New Editor
+
+### Real text selection (Notewise-grade)
+- Tap or long-press any word to select it — words come from the **real PDF text
+  layer** (PDFBox `PDFTextStripper` with glyph positions), not from the image.
+- Draggable selection handles, multi-line selections, select-all.
+- Floating action menu near the selection: **Copy, Select All, Translate,
+  Ask AI, Share, Web search, Highlight** (stamps translucent highlighter bands
+  over the selected lines — fully undoable).
+- Selectable editable text elements (word boxes measured from the real layout).
+- **Optional OCR** for scanned PDFs: when a page has no text layer, a prompt
+  offers on-device ML Kit text recognition (model downloaded on demand via
+  Google Play services).
+- Zero gesture conflicts: selection runs through a dedicated tool + tap layer;
+  finger drags still pan, pinch still zooms, stylus writing is untouched.
+
+### New editor workspace
+- Professional floating **top bar**: back, tap-to-rename title, autosave
+  indicator, undo/redo, in-document search, thumbnails toggle, overflow menu.
+- **Document search** across the real text of all PDF pages + text elements,
+  with snippets and jump-to-match (auto-selects the hit word).
+- **Page thumbnails sidebar**: live page previews, jump to page, add /
+  duplicate / delete pages and drag & drop reordering.
+- Toolbar can now be moved to the **top or bottom** of the screen and
+  **collapsed to a mini dock**; it stays fully customizable.
+- Page templates gained **paper sizes** (A4/A5/B5/Letter/Legal) and
+  **paper background colors** (safe Room migration — no data loss).
+- Richer lasso-selection actions: duplicate, recolor, delete, and for text
+  elements copy / translate / ask AI / share.
+- **Ask AI**: pick your assistant (ChatGPT, Gemini, Copilot, Perplexity,
+  Claude, DeepSeek) in Settings; selected text is sent to it via deep link.

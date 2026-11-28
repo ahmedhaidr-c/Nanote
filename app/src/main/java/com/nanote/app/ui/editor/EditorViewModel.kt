@@ -23,8 +23,12 @@ import com.nanote.app.domain.TextDto
 import com.nanote.app.domain.Tool
 import com.nanote.app.ink.InkGeometry
 import com.nanote.app.ink.PagePainter
+import com.nanote.app.pdf.OcrEngine
+import com.nanote.app.pdf.OcrState
 import com.nanote.app.pdf.PdfOps
 import com.nanote.app.pdf.PdfRenderManager
+import com.nanote.app.pdf.PdfTextExtractor
+import com.nanote.app.pdf.WordBox
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -60,7 +64,11 @@ data class EditorUiState(
     val exporting: Boolean = false,
     val currentPage: Int = 0,
     /** True once persisted tool settings have been applied. */
-    val settingsLoaded: Boolean = false
+    val settingsLoaded: Boolean = false,
+    /** Main floating toolbar docked at the top of the screen. */
+    val toolbarAtTop: Boolean = false,
+    /** Package of the AI assistant chosen by the user ("" = none). */
+    val aiAppPackage: String = ""
 )
 
 /** Undoable editor operations. */
@@ -100,6 +108,15 @@ sealed interface UndoOp {
     data class PageRemoved(val page: PageEntity, val index: Int) : UndoOp
 
     data class TemplateChanged(val pageId: String, val old: String, val new: String) : UndoOp
+
+    /** Recolor of selected strokes/texts (single undo step). */
+    data class ItemsRecolored(
+        val pageId: String,
+        val oldStrokes: List<StrokeDto>,
+        val newStrokes: List<StrokeDto>,
+        val oldTexts: List<TextDto>,
+        val newTexts: List<TextDto>
+    ) : UndoOp
 }
 
 @HiltViewModel
@@ -108,6 +125,8 @@ class EditorViewModel @Inject constructor(
     private val noteStore: NoteStore,
     private val pdfOps: PdfOps,
     private val pdfRender: PdfRenderManager,
+    private val textExtractor: PdfTextExtractor,
+    private val ocrEngine: OcrEngine,
     private val settingsRepo: SettingsRepository,
     savedStateHandle: SavedStateHandle
 ) : ViewModel() {
@@ -121,6 +140,16 @@ class EditorViewModel @Inject constructor(
     val liveStroke = MutableStateFlow<StrokeDto?>(null)
     /** Live lasso polygon while lassoing. */
     val liveLasso = MutableStateFlow<List<InkPoint>?>(null)
+    /** Active text selection (real words, draggable handles). */
+    val textSelection = MutableStateFlow<TextSelection?>(null)
+    /** State of the optional OCR pipeline for scanned PDF pages. */
+    val ocrState = MutableStateFlow<OcrState>(OcrState.Idle)
+    /** Page id for which the "run OCR" prompt should be shown (null = hidden). */
+    val ocrPrompt = MutableStateFlow<String?>(null)
+    /** Autosave indicator state for the top bar. */
+    val saveState = MutableStateFlow(SaveState.SAVED)
+
+    enum class SaveState { SAVED, PENDING }
 
     private var notebook: NotebookEntity? = null
     private var loaded = false
@@ -135,6 +164,14 @@ class EditorViewModel @Inject constructor(
     private var moveAcc: UndoOp.ContentMoved? = null
 
     init {
+        viewModelScope.launch {
+            // Editor appearance prefs (toolbar position, AI assistant).
+            settingsRepo.editorPrefs.collect { prefs ->
+                _state.update {
+                    it.copy(toolbarAtTop = prefs.toolbarAtTop, aiAppPackage = prefs.aiAppPackage)
+                }
+            }
+        }
         viewModelScope.launch {
             // Restore persisted tool settings (pen types, colors, presets, toolbar order).
             settingsRepo.toolSettings.collect { ts ->
@@ -243,6 +280,7 @@ class EditorViewModel @Inject constructor(
     // ---------------- tools ----------------
 
     fun setTool(tool: Tool) {
+        if (tool != Tool.TEXT_SELECT) clearTextSelection()
         _state.update {
             it.copy(
                 tool = tool,
@@ -558,6 +596,388 @@ class EditorViewModel @Inject constructor(
         clearSelection()
     }
 
+    /** Duplicates the lasso selection with a small offset and selects the copies. */
+    fun duplicateSelection() {
+        val s = _state.value
+        val pageId = s.selectedPageId ?: return
+        val content = s.contents[pageId] ?: return
+        val off = 14f
+        val strokes = content.strokes.filter { it.id in s.selection }.map {
+            it.copy(
+                id = noteStore.newId(),
+                points = it.points.map { p -> p.copy(x = p.x + off, y = p.y + off) }
+            )
+        }
+        val texts = content.texts.filter { it.id in s.selection }.map {
+            it.copy(id = noteStore.newId(), x = it.x + off, y = it.y + off)
+        }
+        val images = content.images.filter { it.id in s.selection }.map {
+            it.copy(id = noteStore.newId(), x = it.x + off, y = it.y + off)
+        }
+        if (strokes.isEmpty() && texts.isEmpty() && images.isEmpty()) return
+        commit(UndoOp.ContentAdded(pageId, strokes, texts, images))
+        _state.update {
+            it.copy(
+                selection = (strokes.map { s2 -> s2.id } + texts.map { t -> t.id } + images.map { i -> i.id }).toSet(),
+                selectedPageId = pageId
+            )
+        }
+    }
+
+    /** Recolors the selected ink / texts (single undo step). */
+    fun recolorSelection(color: Long) {
+        val s = _state.value
+        val pageId = s.selectedPageId ?: return
+        val content = s.contents[pageId] ?: return
+        val oldStrokes = content.strokes.filter { it.id in s.selection }
+        val oldTexts = content.texts.filter { it.id in s.selection }
+        if (oldStrokes.isEmpty() && oldTexts.isEmpty()) return
+        val newStrokes = oldStrokes.map { it.copy(color = color) }
+        val newTexts = oldTexts.map { it.copy(color = color) }
+        commit(UndoOp.ItemsRecolored(pageId, oldStrokes, newStrokes, oldTexts, newTexts))
+    }
+
+    /** Renders a low-res PDF page for the thumbnails sidebar (LRU-cached). */
+    suspend fun renderPdfThumb(pdfPageIndex: Int, widthPx: Int): android.graphics.Bitmap? {
+        val nb = notebook ?: return null
+        if (nb.kind != "PDF") return null
+        val file = repo.pdfFileFor(nb) ?: return null
+        return pdfRender.renderPage(file, pdfPageIndex, widthPx)
+    }
+
+    // ---------------- text selection ----------------
+
+    private val pageWordsCache = HashMap<String, List<WordBox>>()
+    private val ocrWords = HashMap<String, List<WordBox>>()
+    private var lastTextTap: Triple<String, Float, Float>? = null
+
+    /** Tap / long-press on a page: selects the word at page-local (x, y). */
+    fun textSelectAt(pageId: String, x: Float, y: Float, longPress: Boolean) {
+        lastTextTap = Triple(pageId, x, y)
+        viewModelScope.launch {
+            val s = _state.value
+            ocrPrompt.value = null
+
+            // 1) editable text elements (works in both TEXT and TEXT_SELECT tools)
+            val content = s.contents[pageId]
+            if (content != null) {
+                for (t in content.texts) {
+                    val words = TextSel.textElementWords(t)
+                    val idx = TextSel.wordAt(words, x, y)
+                    if (idx >= 0) {
+                        textSelection.value = TextSelection(
+                            pageId, SelectionSource.TEXT_ELEMENT, t.id, words, idx, idx
+                        )
+                        return@launch
+                    }
+                }
+            }
+
+            if (s.tool != Tool.TEXT_SELECT) return@launch
+
+            // 2) PDF text layer (real words with positions) / OCR results
+            val page = s.pages.firstOrNull { it.id == pageId } ?: return@launch
+            if (page.pdfPageIndex >= 0) {
+                val file = notebook?.let { repo.pdfFileFor(it) }
+                if (file != null) {
+                    val words = ocrWords[pageId]
+                        ?: pageWordsCache.getOrPut(pageId) {
+                            textExtractor.pageWords(file, page.pdfPageIndex)
+                        }
+                    val idx = TextSel.wordAt(words, x, y)
+                    if (idx >= 0) {
+                        textSelection.value = TextSelection(
+                            pageId,
+                            if (ocrWords.containsKey(pageId)) SelectionSource.OCR
+                            else SelectionSource.PDF_LAYER,
+                            null, words, idx, idx
+                        )
+                        return@launch
+                    }
+                    if (words.isEmpty()) {
+                        // scanned page without a text layer -> offer OCR
+                        textSelection.value = null
+                        ocrPrompt.value = pageId
+                    } else {
+                        textSelection.value = null
+                    }
+                    return@launch
+                }
+            }
+            textSelection.value = null
+        }
+    }
+
+    /** Drags one selection handle to (x, y) page-local. */
+    fun moveSelectionHandle(isStart: Boolean, x: Float, y: Float) {
+        val sel = textSelection.value ?: return
+        val idx = TextSel.nearestWord(sel.words, x, y)
+        if (idx < 0) return
+        textSelection.value = if (isStart) sel.withStart(idx) else sel.withEnd(idx)
+    }
+
+    fun selectAllText() {
+        val sel = textSelection.value ?: return
+        if (sel.words.isEmpty()) return
+        textSelection.value = sel.copy(startIndex = 0, endIndex = sel.words.size - 1)
+    }
+
+    fun clearTextSelection() {
+        textSelection.value = null
+        ocrPrompt.value = null
+    }
+
+    fun selectedText(): String = textSelection.value?.selectedText ?: ""
+
+    /** Stamps translucent highlighter bands over the selected lines. */
+    fun highlightSelection() {
+        val sel = textSelection.value ?: return
+        if (sel.selectedWords.isEmpty()) return
+        val cfg = _state.value.penConfigs[Tool.HIGHLIGHTER]
+            ?: PenConfig(0xFFFFE066, 16f, opacity = 0.42f)
+        val alpha = (cfg.opacity * 255).toInt().coerceIn(20, 250)
+        val strokes = sel.lineRects.map { r ->
+            val midY = (r[1] + r[3]) / 2f
+            StrokeDto(
+                id = noteStore.newId(),
+                tool = "HIGHLIGHTER",
+                color = cfg.color,
+                size = (r[3] - r[1]).coerceIn(6f, 34f),
+                alpha = alpha,
+                points = listOf(InkPoint(r[0], midY), InkPoint(r[2], midY))
+            )
+        }
+        if (strokes.isNotEmpty()) {
+            commit(UndoOp.ContentAdded(sel.pageId, strokes = strokes))
+        }
+    }
+
+    /** If a whole text element is selected (lasso or text select), returns its text. */
+    fun selectedElementsText(): String {
+        val s = _state.value
+        val pid = s.selectedPageId ?: return ""
+        val content = s.contents[pid] ?: return ""
+        return content.texts.filter { it.id in s.selection }.joinToString("\n") { it.text }
+    }
+
+    /** Text of the active selection (word-level or element-level). */
+    fun anySelectedText(): String {
+        textSelection.value?.let { return it.selectedText }
+        return selectedElementsText()
+    }
+
+    fun runOcr(pageId: String) {
+        if (ocrState.value is OcrState.Running) return
+        viewModelScope.launch {
+            val s = _state.value
+            val page = s.pages.firstOrNull { it.id == pageId } ?: return@launch
+            val idx = page.pdfPageIndex
+            if (idx < 0) return@launch
+            val file = notebook?.let { repo.pdfFileFor(it) } ?: return@launch
+            ocrState.value = OcrState.Running
+            ocrPrompt.value = null
+            try {
+                val w = (page.width * 2f).toInt().coerceAtMost(2200)
+                val bmp = pdfRender.renderPage(file, idx, w)
+                    ?: throw IllegalStateException("page render failed")
+                val words = ocrEngine.recognize(bmp, page.width, page.height)
+                ocrWords[pageId] = words
+                ocrState.value = OcrState.Done
+                if (words.isNotEmpty()) {
+                    // select the word closest to the last tap
+                    val tap = lastTextTap
+                    if (tap != null && tap.first == pageId) {
+                        val i = TextSel.wordAt(words, tap.second, tap.third)
+                        val idxSel = if (i >= 0) i else 0
+                        textSelection.value = TextSelection(
+                            pageId, SelectionSource.OCR, null, words, idxSel, idxSel
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                ocrState.value = OcrState.Unavailable
+            }
+        }
+    }
+
+    fun dismissOcrPrompt() {
+        ocrPrompt.value = null
+    }
+
+    // ---------------- document search ----------------
+
+    data class SearchHit(
+        val pageIndex: Int,
+        val pageId: String,
+        val snippet: String,
+        val wordIndex: Int,
+        val source: SelectionSource,
+        val textElementId: String? = null
+    )
+
+    /** Searches the real text of the document (PDF layer + OCR + text elements). */
+    fun searchDocument(
+        query: String,
+        onResults: (List<SearchHit>, Boolean) -> Unit
+    ) {
+        viewModelScope.launch {
+            val results = ArrayList<SearchHit>()
+            val s = _state.value
+            val q = query.trim()
+            if (q.length < 2) {
+                onResults(emptyList(), true)
+                return@launch
+            }
+            val file = notebook
+                ?.takeIf { it.kind == "PDF" }
+                ?.let { repo.pdfFileFor(it) }
+
+            s.pages.forEachIndexed { pageIndex, page ->
+                if (results.size >= 120) return@forEachIndexed
+                // PDF words (text layer or OCR)
+                if (page.pdfPageIndex >= 0 && file != null) {
+                    val words = ocrWords[page.id]
+                        ?: pageWordsCache.getOrPut(page.id) {
+                            textExtractor.pageWords(file, page.pdfPageIndex)
+                        }
+                    searchWords(words, q, pageIndex, page.id, null)?.let { results.addAll(it) }
+                }
+                // editable text elements
+                val content = s.contents[page.id]
+                content?.texts?.forEach { t ->
+                    val words = TextSel.textElementWords(t)
+                    searchWords(words, q, pageIndex, page.id, t.id)?.let { hits ->
+                        results.addAll(hits.map { it.copy(textElementId = t.id) })
+                    }
+                }
+                onResults(results.toList(), false)
+            }
+            onResults(results.toList(), true)
+        }
+    }
+
+    /** Selects the exact word of a search hit (used by document search jumps). */
+    fun selectSearchHit(hit: SearchHit) {
+        viewModelScope.launch {
+            if (hit.source == SelectionSource.TEXT_ELEMENT) {
+                val t = _state.value.contents[hit.pageId]?.texts
+                    ?.firstOrNull { it.id == hit.textElementId } ?: return@launch
+                val words = TextSel.textElementWords(t)
+                if (words.isNotEmpty()) {
+                    val idx = hit.wordIndex.coerceIn(0, words.size - 1)
+                    textSelection.value = TextSelection(
+                        hit.pageId, SelectionSource.TEXT_ELEMENT, t.id, words, idx, idx
+                    )
+                }
+            } else {
+                val page = _state.value.pages.firstOrNull { it.id == hit.pageId }
+                    ?: return@launch
+                val file = notebook?.let { repo.pdfFileFor(it) } ?: return@launch
+                val words = ocrWords[hit.pageId]
+                    ?: pageWordsCache.getOrPut(hit.pageId) {
+                        textExtractor.pageWords(file, page.pdfPageIndex)
+                    }
+                if (words.isNotEmpty()) {
+                    val idx = hit.wordIndex.coerceIn(0, words.size - 1)
+                    textSelection.value = TextSelection(
+                        hit.pageId,
+                        if (ocrWords.containsKey(hit.pageId)) SelectionSource.OCR
+                        else SelectionSource.PDF_LAYER,
+                        null, words, idx, idx
+                    )
+                }
+            }
+        }
+    }
+
+    private fun searchWords(
+        words: List<WordBox>,
+        query: String,
+        pageIndex: Int,
+        pageId: String,
+        elementId: String?
+    ): List<SearchHit>? {
+        if (words.isEmpty()) return null
+        val sb = StringBuilder()
+        val map = ArrayList<Int>()
+        words.forEachIndexed { i, w ->
+            if (i > 0) {
+                sb.append(' ')
+                map.add(-1)
+            }
+            w.text.forEach { ch ->
+                sb.append(ch)
+                map.add(i)
+            }
+        }
+        val hay = sb.toString().lowercase()
+        val needle = query.lowercase()
+        val out = ArrayList<SearchHit>()
+        var from = 0
+        while (out.size < 8) {
+            val at = hay.indexOf(needle, from)
+            if (at < 0) break
+            val wordIdx = map.getOrNull(at).takeIf { it != null && it >= 0 }
+                ?: map.getOrNull((at until map.size).firstOrNull { map[it] >= 0 } ?: at)
+                ?: 0
+            val snippetRange = (at - 34).coerceAtLeast(0)..(at + needle.length + 34).coerceAtMost(sb.length)
+            val snippet = sb.substring(snippetRange.first, snippetRange.last).replace('\n', ' ').trim()
+            out.add(
+                SearchHit(
+                    pageIndex = pageIndex,
+                    pageId = pageId,
+                    snippet = snippet,
+                    wordIndex = wordIdx.coerceAtLeast(0),
+                    source = if (elementId != null) SelectionSource.TEXT_ELEMENT else SelectionSource.PDF_LAYER,
+                    textElementId = elementId
+                )
+            )
+            from = at + needle.length
+        }
+        return out.ifEmpty { null }
+    }
+
+    // ---------------- pages (duplicate / reorder) ----------------
+
+    fun duplicatePage(index: Int) {
+        viewModelScope.launch {
+            val s = _state.value
+            val page = s.pages.getOrNull(index) ?: return@launch
+            val content = s.contents[page.id] ?: PageContentDto.EMPTY
+            val copy = repo.duplicatePage(page)
+            noteStore.saveAll(notebookId, mapOf(copy.id to content))
+            val newList = ArrayList<PageEntity>(s.pages.size + 1)
+            newList.addAll(s.pages)
+            newList.add((index + 1).coerceAtMost(newList.size), copy)
+            val reindexed = newList.mapIndexed { i, p -> p.copy(pageIndex = i) }
+            _state.update { st ->
+                st.copy(
+                    pages = reindexed,
+                    contents = st.contents + (copy.id to content),
+                    versions = st.versions + (copy.id to 1L)
+                )
+            }
+        }
+    }
+
+    fun movePage(from: Int, to: Int) {
+        viewModelScope.launch {
+            val s = _state.value
+            if (from == to || from !in s.pages.indices || to !in s.pages.indices) return@launch
+            val pages = s.pages.toMutableList()
+            val page = pages.removeAt(from)
+            pages.add(to, page)
+            val reindexed = pages.mapIndexed { i, p -> p.copy(pageIndex = i) }
+            repo.reorderPages(reindexed)
+            _state.update { it.copy(pages = reindexed) }
+        }
+    }
+
+    fun setToolbarAtTop(top: Boolean) {
+        _state.update { it.copy(toolbarAtTop = top) }
+        viewModelScope.launch { settingsRepo.setToolbarAtTop(top) }
+    }
+
     // ---------------- text & images ----------------
 
     fun addText(pageId: String, x: Float, y: Float, text: String, color: Long, size: Float, width: Float) {
@@ -653,6 +1073,30 @@ class EditorViewModel @Inject constructor(
         }
     }
 
+    fun setPaperSize(pageId: String, w: Float, h: Float) {
+        viewModelScope.launch {
+            repo.setPaperSize(pageId, w, h)
+            _state.update { s ->
+                s.copy(
+                    pages = s.pages.map { if (it.id == pageId) it.copy(width = w, height = h) else it },
+                    versions = s.versions + (pageId to (s.versions[pageId] ?: 0L) + 1L)
+                )
+            }
+        }
+    }
+
+    fun setPageBgColor(pageId: String, color: Long) {
+        viewModelScope.launch {
+            repo.setBgColor(pageId, color)
+            _state.update { s ->
+                s.copy(
+                    pages = s.pages.map { if (it.id == pageId) it.copy(bgColor = color) else it },
+                    versions = s.versions + (pageId to (s.versions[pageId] ?: 0L) + 1L)
+                )
+            }
+        }
+    }
+
     // ---------------- undo / redo ----------------
 
     private fun commit(op: UndoOp) {
@@ -711,6 +1155,9 @@ class EditorViewModel @Inject constructor(
                 _state.update { s -> s.copy(pages = s.pages.filter { it.id != op.page.id }) }
             }
             is UndoOp.TemplateChanged -> applyTemplate(op.pageId, op.new)
+            is UndoOp.ItemsRecolored -> applyRecolor(
+                op.pageId, op.oldStrokes, op.newStrokes, op.oldTexts, op.newTexts
+            )
         }
     }
 
@@ -738,6 +1185,9 @@ class EditorViewModel @Inject constructor(
                 }
             }
             is UndoOp.TemplateChanged -> applyTemplate(op.pageId, op.old)
+            is UndoOp.ItemsRecolored -> applyRecolor(
+                op.pageId, op.newStrokes, op.oldStrokes, op.newTexts, op.oldTexts
+            )
         }
     }
 
@@ -836,8 +1286,32 @@ class EditorViewModel @Inject constructor(
         }
     }
 
+    private fun applyRecolor(
+        pageId: String,
+        fromStrokes: List<StrokeDto>,
+        toStrokes: List<StrokeDto>,
+        fromTexts: List<TextDto>,
+        toTexts: List<TextDto>
+    ) {
+        if (fromStrokes.isEmpty() && fromTexts.isEmpty()) return
+        _state.update { s ->
+            val content = s.contents[pageId] ?: return@update s
+            val strokeMap = fromStrokes.map { it.id }.zip(toStrokes).toMap()
+            val textMap = fromTexts.map { it.id }.zip(toTexts).toMap()
+            s.copy(
+                contents = s.contents + (pageId to content.copy(
+                    strokes = content.strokes.map { strokeMap[it.id] ?: it },
+                    texts = content.texts.map { textMap[it.id] ?: it }
+                )),
+                versions = s.versions + (pageId to (s.versions[pageId] ?: 0L) + 1L)
+            )
+        }
+        markDirty(pageId)
+    }
+
     private fun markDirty(pageId: String) {
         synchronized(dirtyPages) { dirtyPages.add(pageId) }
+        saveState.value = SaveState.PENDING
     }
 
     // ---------------- export ----------------
@@ -929,6 +1403,9 @@ class EditorViewModel @Inject constructor(
         if (toSave.isEmpty()) return
         viewModelScope.launch {
             noteStore.saveAll(notebookId, toSave)
+            if (synchronized(dirtyPages) { dirtyPages.isEmpty() }) {
+                saveState.value = SaveState.SAVED
+            }
             notebook?.let { repo.touchNotebook(it.id, _state.value.currentPage) }
         }
     }

@@ -4,20 +4,19 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -26,20 +25,24 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
 import com.nanote.app.R
 import com.nanote.app.SettingsViewModel
 import com.nanote.app.domain.TextDto
 import com.nanote.app.ink.PagePainter
+import com.nanote.app.pdf.OcrState
+import com.nanote.app.util.AiApps
 import com.nanote.app.util.ShareUtils
+import com.nanote.app.util.TextActions
 import java.io.File
 
 @Composable
@@ -52,19 +55,29 @@ fun EditorScreen(
     val state by vm.state.collectAsStateWithLifecycle()
     val liveStroke by vm.liveStroke.collectAsStateWithLifecycle()
     val liveLasso by vm.liveLasso.collectAsStateWithLifecycle()
+    val textSelection by vm.textSelection.collectAsStateWithLifecycle()
+    val ocrState by vm.ocrState.collectAsStateWithLifecycle()
+    val ocrPrompt by vm.ocrPrompt.collectAsStateWithLifecycle()
+    val saveState by vm.saveState.collectAsStateWithLifecycle()
 
     val settingsVm: SettingsViewModel = hiltViewModel()
     val settings by settingsVm.settings.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val zoom = remember { ZoomState() }
+    val layout = remember(state.pages) { PageLayoutInfo(state.pages) }
 
     var renameOpen by remember { mutableStateOf(false) }
     var templateOpen by remember { mutableStateOf(false) }
+    var searchOpen by remember { mutableStateOf(false) }
+    var thumbnailsVisible by remember { mutableStateOf(false) }
+    var dockCollapsed by remember { mutableStateOf(false) }
     var newTextAt by remember { mutableStateOf<Triple<String, Float, Float>?>(null) }
     var editPair by remember { mutableStateOf<Pair<String, TextDto>?>(null) }
 
     val failedMsg = stringResource(R.string.failed)
+    val isTablet = LocalConfiguration.current.screenWidthDp >= 600
 
     val callbacks = remember(vm) {
         NoteCanvasCallbacks(
@@ -93,6 +106,10 @@ fun EditorScreen(
                 }
             },
             onLassoTap = { vm.clearSelection() },
+            onTextTap = { pageId, x, y, longPress ->
+                if (longPress) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                vm.textSelectAt(pageId, x, y, longPress)
+            },
             onVisiblePages = vm::onVisiblePagesChanged,
             onCurrentPage = vm::setCurrentPage,
             imageDecoder = { rel -> vm.decodeImage(rel) }
@@ -120,7 +137,7 @@ fun EditorScreen(
     }
 
     // flush pending changes when leaving / backgrounding
-    val lifecycleOwner = LocalLifecycleOwner.current
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP) vm.flushNow()
@@ -132,7 +149,15 @@ fun EditorScreen(
         }
     }
 
-    // Fullscreen canvas with floating chrome (Notewise style)
+    fun jumpToPage(index: Int) {
+        val top = layout.topOfIndex(index)
+        zoom.scrollToContentY(top - 10f)
+        vm.setCurrentPage(index)
+    }
+
+    // AI assistant chosen by the user
+    val aiApp = AiApps.byPackage(state.aiAppPackage)
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -141,106 +166,165 @@ fun EditorScreen(
         if (state.notebook == null) {
             CircularProgressIndicator(Modifier.align(Alignment.Center))
         } else {
-            NoteCanvas(
-                state = state,
-                zoom = zoom,
-                stylusOnly = settings.stylusOnly,
-                liveStroke = liveStroke,
-                liveLasso = liveLasso,
-                callbacks = callbacks,
-                modifier = Modifier.fillMaxSize()
-            )
-
-            // Title chip (top-center, transparent overlay, below status bar)
-            Surface(
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-                shape = RoundedCornerShape(14.dp),
-                shadowElevation = 3.dp,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .windowInsetsPadding(WindowInsets.statusBars)
-                    .padding(top = 8.dp)
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier
-                        .padding(horizontal = 16.dp, vertical = 6.dp)
-                        .clickable { renameOpen = true }
-                ) {
-                    Text(
-                        text = state.notebook?.title ?: "",
-                        style = MaterialTheme.typography.titleSmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = stringResource(
-                            R.string.page_indicator,
-                            (state.currentPage + 1).coerceAtLeast(1),
-                            state.pages.size.coerceAtLeast(1)
-                        ),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+            Row(Modifier.fillMaxSize()) {
+                // ---- Page thumbnails sidebar ----
+                if (thumbnailsVisible) {
+                    PageThumbnailsPanel(
+                        pages = state.pages,
+                        contents = state.contents,
+                        versions = state.versions,
+                        pdfBitmaps = state.bitmaps,
+                        currentPage = state.currentPage,
+                        isPdfKind = state.notebook?.kind == "PDF",
+                        onJumpToPage = ::jumpToPage,
+                        onAddPage = { vm.addPage(it) },
+                        onDuplicatePage = { vm.duplicatePage(it) },
+                        onDeletePage = { if (state.pages.size > 1) vm.deletePage(it) },
+                        onMovePage = { from, to -> vm.movePage(from, to) },
+                        renderPdfPage = { pdfIdx, wPx -> vm.renderPdfThumb(pdfIdx, wPx) },
+                        modifier = Modifier
+                            .windowInsetsPadding(WindowInsets.statusBars)
+                            .windowInsetsPadding(WindowInsets.navigationBars)
+                            .then(
+                                if (isTablet) Modifier.padding(0.dp) else Modifier.padding(0.dp)
+                            )
                     )
                 }
-            }
 
-            // Floating toolbar (bottom-center)
-            FloatingToolbar(
-                state = state,
-                zoom = zoom,
-                onBack = onBack,
-                onUndo = vm::undo,
-                onRedo = vm::redo,
-                onSelectTool = vm::setTool,
-                onConfigChange = vm::setToolConfig,
-                onImage = { imagePicker.launch(arrayOf("image/*")) },
-                onAddPage = { vm.addPage(state.currentPage) },
-                onDeletePage = { if (state.pages.size > 1) vm.deletePage(state.currentPage) },
-                onTemplate = { templateOpen = true },
-                onRename = { renameOpen = true },
-                onExportPdf = {
-                    vm.exportPdf(exportsDir()) { file ->
-                        if (file != null) {
-                            ShareUtils.shareFile(context, file, "application/pdf")
-                        } else {
-                            Toast.makeText(context, failedMsg, Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                },
-                onExportPng = {
-                    vm.exportPng(exportsDir()) { file ->
-                        if (file != null) {
-                            ShareUtils.shareFile(context, file, "image/png")
-                        } else {
-                            Toast.makeText(context, failedMsg, Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                },
-                onSaveAs = {
-                    val title = state.notebook?.title ?: "notebook"
-                    saveAsLauncher.launch("$title.pdf")
-                },
-                onSettings = onOpenSettings,
-                onDeleteSelection = vm::deleteSelection,
-                onClearSelection = vm::clearSelection,
-                onToggleFavoriteColor = vm::toggleFavoriteColor,
-                onSavePreset = vm::savePenPreset,
-                onApplyPreset = vm::applyPenPreset,
-                onDeletePreset = vm::deletePenPreset,
-                onToolbarOrderChange = vm::setToolbarTools,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .windowInsetsPadding(WindowInsets.navigationBars)
-                    .padding(bottom = 8.dp)
-            )
+                // ---- Canvas workspace ----
+                Box(Modifier.weight(1f).fillMaxHeight()) {
+                    NoteCanvas(
+                        state = state,
+                        zoom = zoom,
+                        stylusOnly = settings.stylusOnly,
+                        liveStroke = liveStroke,
+                        liveLasso = liveLasso,
+                        callbacks = callbacks,
+                        modifier = Modifier.fillMaxSize()
+                    )
 
-            if (state.exporting) {
-                CircularProgressIndicator(
-                    Modifier
-                        .align(Alignment.Center)
-                        .padding(16.dp)
-                )
+                    // Text selection overlay (bands + handles + action menu + OCR)
+                    TextSelectionOverlay(
+                        selection = textSelection,
+                        layout = layout,
+                        zoom = zoom,
+                        ocrState = ocrState,
+                        showOcrPrompt = ocrPrompt != null,
+                        onHandleDrag = { isStart, x, y -> vm.moveSelectionHandle(isStart, x, y) },
+                        onHandleDragEnd = { },
+                        onCopy = { TextActions.copy(context, vm.selectedText()) },
+                        onSelectAll = { vm.selectAllText() },
+                        onTranslate = { TextActions.translate(context, vm.selectedText()) },
+                        onAskAi = if (aiApp != null) {
+                            { TextActions.askAi(context, vm.selectedText(), aiApp) }
+                        } else null,
+                        onShare = { TextActions.share(context, vm.selectedText()) },
+                        onSearch = { TextActions.search(context, vm.selectedText()) },
+                        onHighlight = {
+                            vm.highlightSelection()
+                            vm.clearTextSelection()
+                        },
+                        onRunOcr = { ocrPrompt?.let { vm.runOcr(it) } },
+                        onDismissOcr = { vm.dismissOcrPrompt() }
+                    )
+
+                    // ---- Top bar ----
+                    EditorTopBar(
+                        title = state.notebook?.title ?: "",
+                        currentPage = state.currentPage,
+                        pageCount = state.pages.size,
+                        canUndo = state.canUndo,
+                        canRedo = state.canRedo,
+                        saveState = saveState,
+                        thumbnailsVisible = thumbnailsVisible,
+                        toolbarAtTop = state.toolbarAtTop,
+                        onBack = onBack,
+                        onRename = { renameOpen = true },
+                        onUndo = vm::undo,
+                        onRedo = vm::redo,
+                        onSearch = { searchOpen = true },
+                        onToggleThumbnails = { thumbnailsVisible = !thumbnailsVisible },
+                        onTemplate = { templateOpen = true },
+                        onExportPdf = {
+                            vm.exportPdf(exportsDir()) { file ->
+                                if (file != null) {
+                                    ShareUtils.shareFile(context, file, "application/pdf")
+                                } else {
+                                    Toast.makeText(context, failedMsg, Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        },
+                        onExportPng = {
+                            vm.exportPng(exportsDir()) { file ->
+                                if (file != null) {
+                                    ShareUtils.shareFile(context, file, "image/png")
+                                } else {
+                                    Toast.makeText(context, failedMsg, Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        },
+                        onSaveAs = {
+                            val title = state.notebook?.title ?: "notebook"
+                            saveAsLauncher.launch("$title.pdf")
+                        },
+                        onSettings = onOpenSettings,
+                        onMoveToolbar = { vm.setToolbarAtTop(!state.toolbarAtTop) },
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .windowInsetsPadding(WindowInsets.statusBars)
+                            .padding(top = 8.dp)
+                    )
+
+                    // ---- Floating toolbar ----
+                    val dockModifier = if (state.toolbarAtTop) {
+                        Modifier
+                            .align(Alignment.TopCenter)
+                            .windowInsetsPadding(WindowInsets.statusBars)
+                            .padding(top = 66.dp)
+                    } else {
+                        Modifier
+                            .align(Alignment.BottomCenter)
+                            .windowInsetsPadding(WindowInsets.navigationBars)
+                            .padding(bottom = 8.dp)
+                    }
+                    FloatingToolbar(
+                        state = state,
+                        zoom = zoom,
+                        collapsed = dockCollapsed,
+                        atTop = state.toolbarAtTop,
+                        onCollapseChange = { dockCollapsed = it },
+                        onSelectTool = vm::setTool,
+                        onConfigChange = vm::setToolConfig,
+                        onImage = { imagePicker.launch(arrayOf("image/*")) },
+                        onAddPage = { vm.addPage(state.currentPage) },
+                        onDeletePage = { if (state.pages.size > 1) vm.deletePage(state.currentPage) },
+                        onTemplate = { templateOpen = true },
+                        onDeleteSelection = vm::deleteSelection,
+                        onClearSelection = vm::clearSelection,
+                        onDuplicateSelection = vm::duplicateSelection,
+                        onRecolorSelection = vm::recolorSelection,
+                        onSelectionTextCopy = { TextActions.copy(context, vm.selectedElementsText()) },
+                        onSelectionTextTranslate = { TextActions.translate(context, vm.selectedElementsText()) },
+                        onSelectionTextAsk = if (aiApp != null) {
+                            { TextActions.askAi(context, vm.selectedElementsText(), aiApp) }
+                        } else null,
+                        onSelectionTextShare = { TextActions.share(context, vm.selectedElementsText()) },
+                        onToggleFavoriteColor = vm::toggleFavoriteColor,
+                        onSavePreset = vm::savePenPreset,
+                        onApplyPreset = vm::applyPenPreset,
+                        onDeletePreset = vm::deletePenPreset,
+                        onToolbarOrderChange = vm::setToolbarTools,
+                        modifier = dockModifier
+                    )
+
+                    if (state.exporting) {
+                        CircularProgressIndicator(
+                            Modifier
+                                .align(Alignment.Center)
+                                .padding(16.dp)
+                        )
+                    }
+                }
             }
         }
     }
@@ -265,15 +349,32 @@ fun EditorScreen(
         if (page != null) {
             TemplateDialog(
                 current = page.template,
+                currentWidth = page.width,
+                currentHeight = page.height,
+                currentBg = page.bgColor,
+                isPdfPage = page.pdfPageIndex >= 0,
                 onDismiss = { templateOpen = false },
                 onSelect = { tpl ->
                     templateOpen = false
                     vm.setTemplate(page.id, tpl)
-                }
+                },
+                onSize = { w, h -> vm.setPaperSize(page.id, w, h) },
+                onBgColor = { c -> vm.setPageBgColor(page.id, c) }
             )
         } else {
             templateOpen = false
         }
+    }
+
+    if (searchOpen) {
+        DocumentSearchSheet(
+            onSearch = { q, cb -> vm.searchDocument(q, cb) },
+            onHitSelected = { hit ->
+                jumpToPage(hit.pageIndex)
+                vm.selectSearchHit(hit)
+            },
+            onDismiss = { searchOpen = false }
+        )
     }
 
     newTextAt?.let { (pageId, x, y) ->

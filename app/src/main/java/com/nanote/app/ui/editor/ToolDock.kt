@@ -29,13 +29,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.TextSnippet
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Circle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Colorize
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Create
 import androidx.compose.material.icons.rounded.CropSquare
 import androidx.compose.material.icons.rounded.Delete
@@ -46,13 +49,18 @@ import androidx.compose.material.icons.rounded.Gesture
 import androidx.compose.material.icons.rounded.Highlight
 import androidx.compose.material.icons.rounded.HorizontalRule
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PanTool
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material.icons.rounded.TextFields
+import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.TrendingFlat
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.ZoomIn
@@ -114,9 +122,10 @@ object DockTools {
     const val ERASER = "ERASER"
     const val LASSO = "LASSO"
     const val TEXT = "TEXT"
+    const val TEXT_SELECT = "TEXT_SELECT"
     const val SHAPE = "SHAPE"
     const val IMAGE = "IMAGE"
-    val ALL = listOf(PEN, HIGHLIGHTER, ERASER, LASSO, TEXT, SHAPE, IMAGE)
+    val ALL = listOf(PEN, HIGHLIGHTER, ERASER, LASSO, TEXT, TEXT_SELECT, SHAPE, IMAGE)
 }
 
 private fun penTypeIcon(type: PenType): ImageVector = when (type) {
@@ -137,22 +146,23 @@ private fun penToolString(config: PenConfig): String = when (config.penType) {
 fun FloatingToolbar(
     state: EditorUiState,
     zoom: ZoomState,
-    onBack: () -> Unit,
-    onUndo: () -> Unit,
-    onRedo: () -> Unit,
+    collapsed: Boolean,
+    atTop: Boolean,
+    onCollapseChange: (Boolean) -> Unit,
     onSelectTool: (Tool) -> Unit,
     onConfigChange: (Tool, PenConfig) -> Unit,
     onImage: () -> Unit,
     onAddPage: () -> Unit,
     onDeletePage: () -> Unit,
     onTemplate: () -> Unit,
-    onRename: () -> Unit,
-    onExportPdf: () -> Unit,
-    onExportPng: () -> Unit,
-    onSaveAs: () -> Unit,
-    onSettings: () -> Unit,
     onDeleteSelection: () -> Unit,
     onClearSelection: () -> Unit,
+    onDuplicateSelection: () -> Unit,
+    onRecolorSelection: (Long) -> Unit,
+    onSelectionTextCopy: () -> Unit,
+    onSelectionTextTranslate: () -> Unit,
+    onSelectionTextAsk: (() -> Unit)?,
+    onSelectionTextShare: () -> Unit,
     onToggleFavoriteColor: (Long) -> Unit,
     onSavePreset: (String) -> Unit,
     onApplyPreset: (PenPresetDto) -> Unit,
@@ -165,6 +175,7 @@ fun FloatingToolbar(
     var shapeMenuOpen by remember { mutableStateOf(false) }
     var moreOpen by remember { mutableStateOf(false) }
     var customizeOpen by remember { mutableStateOf(false) }
+    var colorMenuOpen by remember { mutableStateOf(false) }
     // Currently selected shape tool (kept across tool switches).
     var lastShapeTool by remember {
         mutableStateOf(Tool.SHAPE_RECT)
@@ -175,6 +186,49 @@ fun FloatingToolbar(
     fun selectTool(t: Tool) {
         panelTool = null
         onSelectTool(t)
+    }
+
+    // Does the lasso selection contain text elements (enables text actions)?
+    val selectionHasText = remember(state.selection, state.contents, state.selectedPageId) {
+        val pid = state.selectedPageId
+        pid != null && (state.contents[pid]?.texts?.any { it.id in state.selection } ?: false)
+    }
+
+    // ---- Collapsed mini dock ----
+    if (collapsed) {
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(26.dp),
+            shadowElevation = 12.dp,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = modifier
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier.padding(6.dp)
+            ) {
+                ToolbarIconButton(
+                    icon = if (atTop) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.KeyboardArrowUp,
+                    contentDesc = stringResource(R.string.expand_toolbar),
+                    onClick = { onCollapseChange(false) }
+                )
+                val cfg = state.penConfigs[Tool.PEN] ?: PenConfig()
+                ToolbarToolButton(
+                    icon = penTypeIcon(cfg.penType),
+                    contentDesc = stringResource(R.string.pen),
+                    selected = currentTool == Tool.PEN,
+                    colorDot = cfg.color,
+                    onClick = { selectTool(Tool.PEN) }
+                )
+                ToolbarIconButton(
+                    icon = if (atTop) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                    contentDesc = stringResource(R.string.collapse_toolbar),
+                    onClick = { onCollapseChange(true) }
+                )
+            }
+        }
+        return
     }
 
     Column(
@@ -196,13 +250,86 @@ fun FloatingToolbar(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.padding(start = 16.dp, end = 6.dp, top = 4.dp, bottom = 4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
                 ) {
                     Text(
                         text = stringResource(R.string.selection_n, state.selection.size),
-                        style = MaterialTheme.typography.labelLarge
+                        style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier.padding(end = 2.dp)
                     )
+                    ToolbarIconButton(
+                        icon = Icons.Rounded.ContentCopy,
+                        contentDesc = stringResource(R.string.duplicate_selection),
+                        onClick = onDuplicateSelection
+                    )
+                    Box {
+                        ToolbarIconButton(
+                            icon = Icons.Rounded.Palette,
+                            contentDesc = stringResource(R.string.change_color),
+                            onClick = { colorMenuOpen = true }
+                        )
+                        DropdownMenu(
+                            expanded = colorMenuOpen,
+                            onDismissRequest = { colorMenuOpen = false }
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .padding(10.dp)
+                                    .width(196.dp)
+                            ) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    InkPalette.penColors.take(5).forEach { c ->
+                                        ColorSwatch(
+                                            color = c,
+                                            selected = false,
+                                            onClick = {
+                                                colorMenuOpen = false
+                                                onRecolorSelection(c)
+                                            }
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    InkPalette.penColors.drop(5).forEach { c ->
+                                        ColorSwatch(
+                                            color = c,
+                                            selected = false,
+                                            onClick = {
+                                                colorMenuOpen = false
+                                                onRecolorSelection(c)
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (selectionHasText) {
+                        ToolbarIconButton(
+                            icon = Icons.Rounded.ContentCopy,
+                            contentDesc = stringResource(R.string.copy),
+                            onClick = onSelectionTextCopy
+                        )
+                        ToolbarIconButton(
+                            icon = Icons.Rounded.Translate,
+                            contentDesc = stringResource(R.string.translate),
+                            onClick = onSelectionTextTranslate
+                        )
+                        if (onSelectionTextAsk != null) {
+                            ToolbarIconButton(
+                                icon = Icons.Rounded.AutoAwesome,
+                                contentDesc = stringResource(R.string.ask_ai),
+                                onClick = onSelectionTextAsk
+                            )
+                        }
+                        ToolbarIconButton(
+                            icon = Icons.Rounded.Share,
+                            contentDesc = stringResource(R.string.share),
+                            onClick = onSelectionTextShare
+                        )
+                    }
                     ToolbarIconButton(
                         icon = Icons.Rounded.Delete,
                         contentDesc = stringResource(R.string.delete_selection),
@@ -271,26 +398,6 @@ fun FloatingToolbar(
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp)
             ) {
-                // Navigation group
-                ToolbarIconButton(
-                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDesc = stringResource(R.string.back),
-                    onClick = onBack
-                )
-                ToolbarIconButton(
-                    icon = Icons.Rounded.Remove,
-                    contentDesc = stringResource(R.string.undo),
-                    onClick = onUndo,
-                    enabled = state.canUndo
-                )
-                ToolbarIconButton(
-                    icon = Icons.Rounded.Add,
-                    contentDesc = stringResource(R.string.redo),
-                    onClick = onRedo,
-                    enabled = state.canRedo
-                )
-                ToolbarDivider()
-
                 // Customizable tool group
                 state.toolbarTools.forEach { id ->
                     when (id) {
@@ -347,6 +454,12 @@ fun FloatingToolbar(
                             contentDesc = stringResource(R.string.text_tool),
                             selected = currentTool == Tool.TEXT,
                             onClick = { selectTool(Tool.TEXT) }
+                        )
+                        DockTools.TEXT_SELECT -> ToolbarToolButton(
+                            icon = Icons.AutoMirrored.Rounded.TextSnippet,
+                            contentDesc = stringResource(R.string.text_select_tool),
+                            selected = currentTool == Tool.TEXT_SELECT,
+                            onClick = { selectTool(Tool.TEXT_SELECT) }
                         )
                         DockTools.SHAPE -> {
                             val shapeSelected = currentTool in listOf(
@@ -443,45 +556,37 @@ fun FloatingToolbar(
                             onClick = { moreOpen = false; onDeletePage() }
                         )
                         DropdownMenuItem(
-                            text = { Text(stringResource(R.string.template)) },
-                            leadingIcon = { Icon(Icons.Rounded.HorizontalRule, null) },
-                            onClick = { moreOpen = false; onTemplate() }
-                        )
-                        DropdownMenuItem(
                             text = { Text(stringResource(R.string.insert_image)) },
                             leadingIcon = { Icon(Icons.Rounded.Image, null) },
                             onClick = { moreOpen = false; onImage() }
                         )
                         HorizontalDivider()
                         DropdownMenuItem(
-                            text = { Text(stringResource(R.string.rename)) },
-                            onClick = { moreOpen = false; onRename() }
+                            text = { Text(stringResource(R.string.collapse_toolbar)) },
+                            leadingIcon = {
+                                Icon(
+                                    if (atTop) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                                    null
+                                )
+                            },
+                            onClick = { moreOpen = false; onCollapseChange(true) }
                         )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.export_pdf)) },
-                            onClick = { moreOpen = false; onExportPdf() }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.export_png)) },
-                            onClick = { moreOpen = false; onExportPng() }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.save_as)) },
-                            onClick = { moreOpen = false; onSaveAs() }
-                        )
-                        HorizontalDivider()
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.customize_toolbar)) },
                             leadingIcon = { Icon(Icons.Rounded.Tune, null) },
                             onClick = { moreOpen = false; customizeOpen = true }
                         )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.settings)) },
-                            leadingIcon = { Icon(Icons.Rounded.Settings, null) },
-                            onClick = { moreOpen = false; onSettings() }
-                        )
                     }
                 }
+
+                ToolbarDivider()
+
+                // Collapse grabber
+                ToolbarIconButton(
+                    icon = if (atTop) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                    contentDesc = stringResource(R.string.collapse_toolbar),
+                    onClick = { onCollapseChange(true) }
+                )
             }
         }
     }
@@ -1238,6 +1343,7 @@ private fun dockToolLabel(id: String): String = stringResource(
         DockTools.ERASER -> R.string.eraser
         DockTools.LASSO -> R.string.lasso
         DockTools.TEXT -> R.string.text_tool
+        DockTools.TEXT_SELECT -> R.string.text_select_tool
         DockTools.SHAPE -> R.string.shapes
         DockTools.IMAGE -> R.string.insert_image
         else -> R.string.more_tools
@@ -1250,6 +1356,7 @@ private fun dockToolIcon(id: String): ImageVector = when (id) {
     DockTools.ERASER -> Icons.Rounded.AutoFixHigh
     DockTools.LASSO -> Icons.Rounded.Gesture
     DockTools.TEXT -> Icons.Rounded.TextFields
+    DockTools.TEXT_SELECT -> Icons.AutoMirrored.Rounded.TextSnippet
     DockTools.SHAPE -> Icons.Rounded.CropSquare
     DockTools.IMAGE -> Icons.Rounded.Image
     else -> Icons.Rounded.MoreHoriz
