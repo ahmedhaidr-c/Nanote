@@ -1,0 +1,202 @@
+package com.nanote.app.pdf
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.pdf.PdfDocument
+import com.nanote.app.data.NoteStore
+import com.nanote.app.data.db.PageEntity
+import com.nanote.app.domain.PageContentDto
+import com.nanote.app.ink.PagePainter
+import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
+import com.tom_roush.pdfbox.pdmodel.graphics.image.LosslessFactory
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import java.io.File
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * High-level PDF operations for Nanote.
+ *
+ * Export strategy (chosen for maximum stability and quality):
+ *  1. Imported PDFs keep their original vector content untouched; the ink
+ *     layer is stamped on top as a transparent lossless image using PDFBox.
+ *  2. Note notebooks are written as true vector PDFs using the platform
+ *     PdfDocument engine.
+ *  3. Rotated PDF pages fall back to a raster flatten (rare case).
+ */
+@Singleton
+class PdfOps @Inject constructor(
+    @ApplicationContext private val context: Context,
+    private val noteStore: NoteStore,
+    private val renderManager: PdfRenderManager
+) {
+
+    /** Returns page count and the point-size of every page of [file]. */
+    suspend fun inspectPdf(file: File): Pair<Int, List<Pair<Float, Float>>> =
+        withContext(Dispatchers.IO) {
+            val count = renderManager.pageCount(file)
+            val sizes = (0 until count).map { i -> renderManager.pageSize(file, i) }
+                .map { (w, h) -> w.toFloat() to h.toFloat() }
+            count to sizes
+        }
+
+    suspend fun exportNotebookPdf(
+        notebookId: String,
+        title: String,
+        pages: List<PageEntity>,
+        contents: Map<String, PageContentDto>,
+        pdfPath: File?,
+        outDir: File
+    ): File = withContext(Dispatchers.IO) {
+        outDir.mkdirs()
+        val safe = title.replace(Regex("[^A-Za-z0-9 ._\\-\\u0600-\\u06FF]"), "_").ifBlank { "notebook" }
+        val out = File(outDir, "$safe.pdf")
+
+        if (pdfPath != null && pdfPath.exists()) {
+            exportAnnotatedPdf(notebookId, pdfPath, pages, contents, out)
+        } else {
+            val doc = PdfDocument()
+            pages.forEachIndexed { i, page ->
+                val content = contents[page.id] ?: PageContentDto.EMPTY
+                val info = PdfDocument.PageInfo.Builder(
+                    page.width.toInt().coerceAtLeast(50),
+                    page.height.toInt().coerceAtLeast(50),
+                    i + 1
+                ).create()
+                val p = doc.startPage(info)
+                PagePainter.drawPageContent(p.canvas, page, content) { rel ->
+                    noteStore.decodeImage(notebookId, rel)
+                }
+                doc.finishPage(p)
+            }
+            doc.writeTo(out.outputStream())
+            doc.close()
+        }
+        out
+    }
+
+    suspend fun exportPagePng(
+        notebookId: String,
+        page: PageEntity,
+        content: PageContentDto,
+        pdfPath: File?,
+        outDir: File,
+        pageNumber: Int
+    ): File = withContext(Dispatchers.IO) {
+        outDir.mkdirs()
+        val scale = 2f
+        val w = (page.width * scale).toInt().coerceAtLeast(1)
+        val h = (page.height * scale).toInt().coerceAtLeast(1)
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        canvas.drawColor(Color.WHITE)
+        canvas.scale(scale, scale)
+
+        if (page.pdfPageIndex >= 0 && pdfPath != null && pdfPath.exists()) {
+            val pbmp = renderManager.renderPage(pdfPath, page.pdfPageIndex, w)
+            if (pbmp != null) {
+                val paint = Paint().apply { isFilterBitmap = true }
+                canvas.drawBitmap(pbmp, null, RectF(0f, 0f, page.width, page.height), paint)
+            }
+            PagePainter.drawInkOnly(canvas, content) { rel -> noteStore.decodeImage(notebookId, rel) }
+        } else {
+            PagePainter.drawPageContent(canvas, page, content) { rel ->
+                noteStore.decodeImage(notebookId, rel)
+            }
+        }
+
+        val out = File(outDir, "page_$pageNumber.png")
+        out.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        bmp.recycle()
+        out
+    }
+
+    // ---- annotated export ----
+
+    private fun exportAnnotatedPdf(
+        notebookId: String,
+        pdfFile: File,
+        pages: List<PageEntity>,
+        contents: Map<String, PageContentDto>,
+        out: File
+    ) {
+        PDDocument.load(pdfFile).use { doc ->
+            val hasRotation = pages.any { pg ->
+                val idx = pg.pdfPageIndex
+                idx >= 0 && runCatching { doc.getPage(idx).rotation != 0 }.getOrDefault(true)
+            }
+            if (hasRotation) {
+                exportAnnotatedPdfRaster(notebookId, pdfFile, pages, contents, out)
+                return
+            }
+            pages.forEach { pg ->
+                val idx = pg.pdfPageIndex
+                if (idx < 0 || idx >= doc.numberOfPages) return@forEach
+                val content = contents[pg.id] ?: PageContentDto.EMPTY
+                if (content.isEmptyContent) return@forEach
+                val box = doc.getPage(idx).mediaBox
+                val wPt = box.width
+                val hPt = box.height
+
+                val scale = 2f
+                val w = (wPt * scale).toInt().coerceAtLeast(1)
+                val h = (hPt * scale).toInt().coerceAtLeast(1)
+                val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(bmp)
+                canvas.scale(scale, scale)
+                PagePainter.drawInkOnly(canvas, content) { rel ->
+                    noteStore.decodeImage(notebookId, rel)
+                }
+
+                val img = LosslessFactory.createFromImage(doc, bmp)
+                PDPageContentStream(
+                    doc, doc.getPage(idx),
+                    PDPageContentStream.AppendMode.APPEND, true, true
+                ).use { cs ->
+                    cs.drawImage(img, 0f, 0f, wPt, hPt)
+                }
+                bmp.recycle()
+            }
+            doc.save(out.outputStream())
+        }
+    }
+
+    private fun exportAnnotatedPdfRaster(
+        notebookId: String,
+        pdfFile: File,
+        pages: List<PageEntity>,
+        contents: Map<String, PageContentDto>,
+        out: File
+    ) {
+        val doc = PdfDocument()
+        pages.forEachIndexed { i, pg ->
+            val idx = pg.pdfPageIndex
+            if (idx < 0) return@forEachIndexed
+            val scale = 2f
+            val widthPt = pg.width.toInt().coerceAtLeast(50)
+            val heightPt = pg.height.toInt().coerceAtLeast(50)
+            val info = PdfDocument.PageInfo.Builder(widthPt, heightPt, i + 1).create()
+            val p = doc.startPage(info)
+            val targetW = (widthPt * scale).toInt()
+            val bmp = runBlocking { renderManager.renderPage(pdfFile, idx, targetW) }
+            if (bmp != null) {
+                val paint = Paint().apply { isFilterBitmap = true }
+                p.canvas.drawBitmap(bmp, null, RectF(0f, 0f, widthPt.toFloat(), heightPt.toFloat()), paint)
+            }
+            PagePainter.drawInkOnly(p.canvas, contents[pg.id] ?: PageContentDto.EMPTY) { rel ->
+                noteStore.decodeImage(notebookId, rel)
+            }
+            doc.finishPage(p)
+        }
+        doc.writeTo(out.outputStream())
+        doc.close()
+    }
+}

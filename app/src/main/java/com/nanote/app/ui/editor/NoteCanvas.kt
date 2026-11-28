@@ -1,0 +1,555 @@
+package com.nanote.app.ui.editor
+
+import android.graphics.Picture
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
+import com.nanote.app.data.db.PageEntity
+import com.nanote.app.domain.ImageDto
+import com.nanote.app.domain.InkPoint
+import com.nanote.app.domain.PageContentDto
+import com.nanote.app.domain.StrokeDto
+import com.nanote.app.domain.TextDto
+import com.nanote.app.domain.Tool
+import com.nanote.app.ink.InkGeometry
+import com.nanote.app.ink.PagePainter
+import kotlinx.coroutines.flow.collect
+
+/** Layout constants shared by the canvas and the screen (content points, 1/72"). */
+const val PAGE_GAP = 28f
+const val PAGE_PAD = 22f
+
+/** Callback bundle passed into the canvas. */
+data class NoteCanvasCallbacks(
+    val strokeBegin: (String, InkPoint) -> Unit = { _, _ -> },
+    val strokeMove: (InkPoint) -> Unit = {},
+    val strokeEnd: () -> Unit = {},
+    val strokeCancel: () -> Unit = {},
+    val strokeCommitParts: (String, List<List<InkPoint>>) -> Unit = { _, _ -> },
+    val eraseAt: (String, Float, Float) -> Unit = { _, _, _ -> },
+    val endErase: () -> Unit = {},
+    val lassoBegin: (String, InkPoint) -> Unit = { _, _ -> },
+    val lassoMove: (InkPoint) -> Unit = {},
+    val lassoEnd: () -> Unit = {},
+    val selectionMoveBy: (Float, Float) -> Unit = { _, _ -> },
+    val endSelectionMove: () -> Unit = {},
+    val onTap: (String, Float, Float) -> Unit = { _, _, _ -> },
+    val onLassoTap: () -> Unit = {},
+    val onVisiblePages: (Set<String>) -> Unit = {},
+    val onCurrentPage: (Int) -> Unit = {},
+    val imageDecoder: (String) -> android.graphics.Bitmap? = { null }
+)
+
+/** Computes vertical page positions inside the content space. */
+class PageLayoutInfo(val pages: List<PageEntity>) {
+    val tops: FloatArray = FloatArray(pages.size)
+    val contentW: Float
+    val contentH: Float
+
+    init {
+        var y = PAGE_PAD
+        var maxW = 0f
+        pages.forEachIndexed { i, p ->
+            tops[i] = y
+            y += p.height + PAGE_GAP
+            if (p.width > maxW) maxW = p.width
+        }
+        contentH = if (pages.isEmpty()) PAGE_PAD * 2 else y - PAGE_GAP + PAGE_PAD
+        contentW = if (pages.isEmpty()) 595f + PAGE_PAD * 2 else maxW + PAGE_PAD * 2
+    }
+
+    fun topOf(pageId: String): Float? {
+        val idx = pages.indexOfFirst { it.id == pageId }
+        return if (idx >= 0) tops[idx] else null
+    }
+
+    fun topOfIndex(index: Int): Float = tops.getOrNull(index) ?: 0f
+
+    fun pageAt(x: Float, y: Float): PageEntity? {
+        pages.forEachIndexed { i, p ->
+            val top = tops[i]
+            if (y >= top && y < top + p.height && x >= 0f && x <= p.width) return p
+        }
+        return null
+    }
+}
+
+private const val MODE_PAN = 0
+private const val MODE_DRAW = 1
+private const val MODE_ERASE = 2
+private const val MODE_LASSO = 3
+private const val MODE_MOVE = 4
+private const val MODE_ZOOM = 5
+
+@Composable
+fun NoteCanvas(
+    state: EditorUiState,
+    zoom: ZoomState,
+    stylusOnly: Boolean,
+    liveStroke: StrokeDto?,
+    liveLasso: List<InkPoint>?,
+    callbacks: NoteCanvasCallbacks,
+    modifier: Modifier = Modifier
+) {
+    val st = rememberUpdatedState(state)
+    val cb = rememberUpdatedState(callbacks)
+    val layout = remember(state.pages) { PageLayoutInfo(state.pages) }
+    val layoutState = rememberUpdatedState(layout)
+
+    var canvasSize by remember { mutableStateOf(IntSize.Zero) }
+    var liveStrokePageId by remember { mutableStateOf<String?>(null) }
+    var liveShapePageId by remember { mutableStateOf<String?>(null) }
+    var liveParts by remember { mutableStateOf<List<List<InkPoint>>>(emptyList()) }
+    var lassoPageId by remember { mutableStateOf<String?>(null) }
+
+    val pictureCache = remember { HashMap<String, Pair<Long, Picture>>() }
+
+    LaunchedEffect(layout) {
+        zoom.updateContent(layout.contentW, layout.contentH)
+    }
+
+    fun reportVisible() {
+        val l = layoutState.value
+        val vp = canvasSize
+        if (l.pages.isEmpty() || vp == IntSize.Zero) return
+        val topContent = zoom.screenToContent(Offset(0f, 0f)).y
+        val bottomContent = zoom.screenToContent(Offset(0f, vp.height.toFloat())).y
+        val centerY = (topContent + bottomContent) / 2f
+        val visible = mutableSetOf<String>()
+        var current = -1
+        l.pages.forEachIndexed { i, p ->
+            val top = l.tops[i]
+            if (top + p.height >= topContent && top <= bottomContent) visible.add(p.id)
+            if (centerY >= top && centerY < top + p.height) current = i
+        }
+        cb.value.onVisiblePages(visible)
+        if (current >= 0) cb.value.onCurrentPage(current)
+    }
+
+    LaunchedEffect(Unit) {
+        snapshotFlow { zoom.offset to zoom.scale }
+            .collect { reportVisible() }
+    }
+    LaunchedEffect(state.pages.size) {
+        reportVisible()
+    }
+
+    fun sampleShapeParts(tool: Tool, start: Offset, current: Offset): List<List<InkPoint>> =
+        when (tool) {
+            Tool.SHAPE_LINE -> listOf(InkGeometry.sampleLine(start.x, start.y, current.x, current.y))
+            Tool.SHAPE_RECT -> listOf(InkGeometry.sampleRect(start.x, start.y, current.x, current.y))
+            Tool.SHAPE_CIRCLE -> listOf(InkGeometry.sampleCircle(start.x, start.y, current.x, current.y))
+            Tool.SHAPE_ARROW -> InkGeometry.sampleArrowParts(start.x, start.y, current.x, current.y)
+            else -> emptyList()
+        }
+
+    fun hitSelection(point: Offset): Boolean {
+        val s = st.value
+        val pid = s.selectedPageId ?: return false
+        val content = s.contents[pid] ?: return false
+        s.selection.forEach { id ->
+            content.strokes.find { it.id == id }?.let { b ->
+                val bb = InkGeometry.strokeBBox(b, 4f)
+                if (point.x >= bb[0] && point.x <= bb[2] && point.y >= bb[1] && point.y <= bb[3]) return true
+            }
+            content.texts.find { it.id == id }?.let { t ->
+                val m = PagePainter.measureText(t)
+                if (point.x >= t.x - 4 && point.x <= t.x + m[0] + 4 &&
+                    point.y >= t.y - 4 && point.y <= t.y + m[1] + 4
+                ) return true
+            }
+            content.images.find { it.id == id }?.let { img ->
+                if (point.x >= img.x - 4 && point.x <= img.x + img.w + 4 &&
+                    point.y >= img.y - 4 && point.y <= img.y + img.h + 4
+                ) return true
+            }
+        }
+        return false
+    }
+
+    val chromeColor = androidx.compose.material3.MaterialTheme.colorScheme.surfaceVariant
+    val borderColor = androidx.compose.material3.MaterialTheme.colorScheme.outlineVariant
+    val lassoColor = androidx.compose.material3.MaterialTheme.colorScheme.primary
+    val selectionColor = androidx.compose.material3.MaterialTheme.colorScheme.primary
+
+    Canvas(
+        modifier = modifier
+            .fillMaxSize()
+            .clipToBounds()
+            .onSizeChanged {
+                canvasSize = it
+                zoom.updateViewport(it)
+            }
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val s = st.value
+                    val isStylus = down.type == PointerType.Stylus
+                    val isPenEraser = down.type == PointerType.Eraser
+                    val isMouse = down.type == PointerType.Mouse
+                    val canDraw = isStylus || isMouse || isPenEraser || !stylusOnly
+
+                    val effectiveTool = if (isPenEraser) Tool.ERASER else s.tool
+                    val isShapeTool = effectiveTool == Tool.SHAPE_LINE ||
+                        effectiveTool == Tool.SHAPE_RECT ||
+                        effectiveTool == Tool.SHAPE_CIRCLE ||
+                        effectiveTool == Tool.SHAPE_ARROW
+
+                    var mode = MODE_PAN
+                    var pageId: String? = null
+                    val downContent = zoom.screenToContent(down.position)
+
+                    when {
+                        canDraw && (effectiveTool == Tool.PEN || effectiveTool == Tool.HIGHLIGHTER) -> {
+                            val hit = layoutState.value.pageAt(downContent.x, downContent.y)
+                            if (hit != null) {
+                                mode = MODE_DRAW
+                                pageId = hit.id
+                                liveStrokePageId = hit.id
+                                cb.value.strokeBegin(
+                                    hit.id,
+                                    InkPoint(downContent.x, downContent.y, down.pressure, down.uptimeMillis)
+                                )
+                            }
+                        }
+                        canDraw && isShapeTool -> {
+                            val hit = layoutState.value.pageAt(downContent.x, downContent.y)
+                            if (hit != null) {
+                                mode = MODE_DRAW
+                                pageId = hit.id
+                                liveShapePageId = hit.id
+                                liveParts = emptyList()
+                            }
+                        }
+                        canDraw && effectiveTool == Tool.ERASER -> {
+                            val hit = layoutState.value.pageAt(downContent.x, downContent.y)
+                            if (hit != null) {
+                                mode = MODE_ERASE
+                                pageId = hit.id
+                                cb.value.eraseAt(hit.id, downContent.x, downContent.y)
+                            }
+                        }
+                        canDraw && effectiveTool == Tool.LASSO -> {
+                            val hit = layoutState.value.pageAt(downContent.x, downContent.y)
+                            if (s.selection.isNotEmpty() && hitSelection(downContent)) {
+                                mode = MODE_MOVE
+                                pageId = s.selectedPageId
+                            } else if (hit != null) {
+                                mode = MODE_LASSO
+                                pageId = hit.id
+                                lassoPageId = hit.id
+                                cb.value.lassoBegin(
+                                    hit.id,
+                                    InkPoint(downContent.x, downContent.y, down.pressure, down.uptimeMillis)
+                                )
+                            }
+                        }
+                        else -> mode = MODE_PAN
+                    }
+
+                    val drawingShape = isShapeTool && mode == MODE_DRAW
+                    val shapeStart = downContent
+
+                    var lastPos = down.position
+                    var farMoved = false
+                    var activeId = down.id
+                    var upTime = down.uptimeMillis
+
+                    fun processActive(active: androidx.compose.ui.input.pointer.PointerInputChange) {
+                        val pos = active.position
+                        val delta = pos - lastPos
+                        lastPos = pos
+                        if (delta.getDistance() > 3f) farMoved = true
+                        val contentP = zoom.screenToContent(pos)
+                        when (mode) {
+                            MODE_DRAW -> {
+                                if (drawingShape) {
+                                    liveParts = sampleShapeParts(effectiveTool, shapeStart, contentP)
+                                } else {
+                                    cb.value.strokeMove(
+                                        InkPoint(contentP.x, contentP.y, active.pressure, active.uptimeMillis)
+                                    )
+                                }
+                            }
+                            MODE_ERASE -> {
+                                val pid = layoutState.value.pageAt(contentP.x, contentP.y)?.id ?: pageId
+                                if (pid != null) cb.value.eraseAt(pid, contentP.x, contentP.y)
+                            }
+                            MODE_LASSO -> cb.value.lassoMove(
+                                InkPoint(contentP.x, contentP.y, active.pressure, active.uptimeMillis)
+                            )
+                            MODE_MOVE -> cb.value.selectionMoveBy(
+                                delta.x / zoom.scale,
+                                delta.y / zoom.scale
+                            )
+                        }
+                    }
+
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val pressed = event.changes.filter { it.pressed }
+                        if (pressed.isEmpty()) {
+                            upTime = event.changes.firstOrNull()?.uptimeMillis ?: upTime
+                            break
+                        }
+
+                        // Palm rejection: while working with a stylus, ignore touch pointers.
+                        val workingWithStylus = isStylus &&
+                            (mode == MODE_DRAW || mode == MODE_ERASE || mode == MODE_LASSO || mode == MODE_MOVE)
+                        if (workingWithStylus && pressed.any { it.type == PointerType.Touch }) {
+                            pressed.firstOrNull { it.id == activeId && it.type != PointerType.Touch }
+                                ?.let { processActive(it) }
+                            continue
+                        }
+
+                        if (mode != MODE_PAN && mode != MODE_ZOOM && pressed.size >= 2) {
+                            // second finger arrived while touch-drawing -> convert to pinch zoom
+                            when (mode) {
+                                MODE_DRAW -> {
+                                    if (drawingShape) {
+                                        liveParts = emptyList()
+                                        liveShapePageId = null
+                                    } else {
+                                        cb.value.strokeCancel()
+                                        liveStrokePageId = null
+                                    }
+                                }
+                                MODE_ERASE -> cb.value.endErase()
+                                MODE_LASSO -> {
+                                    cb.value.lassoEnd()
+                                    lassoPageId = null
+                                }
+                                MODE_MOVE -> cb.value.endSelectionMove()
+                            }
+                            mode = MODE_ZOOM
+                            continue
+                        }
+
+                        if (mode == MODE_PAN || mode == MODE_ZOOM) {
+                            if (pressed.size == 1) {
+                                val c = pressed[0]
+                                zoom.panBy(c.position - c.previousPosition)
+                                lastPos = c.position
+                            } else if (pressed.size >= 2) {
+                                val a = pressed[0]
+                                val b = pressed[1]
+                                val curSpread = (a.position - b.position).getDistance()
+                                val prevSpread = (a.previousPosition - b.previousPosition).getDistance()
+                                val curCentroid = (a.position + b.position) / 2f
+                                val prevCentroid = (a.previousPosition + b.previousPosition) / 2f
+                                if (prevSpread > 1f) {
+                                    zoom.zoomBy(curSpread / prevSpread, curCentroid)
+                                }
+                                zoom.panBy(curCentroid - prevCentroid)
+                                lastPos = curCentroid
+                            }
+                            continue
+                        }
+
+                        val active = pressed.firstOrNull { it.id == activeId }
+                            ?: pressed[0].also { activeId = it.id }
+                        processActive(active)
+                    }
+
+                    // gesture finished
+                    when (mode) {
+                        MODE_DRAW -> {
+                            if (drawingShape) {
+                                val pid = liveShapePageId
+                                val parts = liveParts
+                                liveParts = emptyList()
+                                liveShapePageId = null
+                                if (pid != null && parts.isNotEmpty() && farMoved) {
+                                    cb.value.strokeCommitParts(pid, parts)
+                                }
+                            } else {
+                                cb.value.strokeEnd()
+                                liveStrokePageId = null
+                            }
+                        }
+                        MODE_ERASE -> cb.value.endErase()
+                        MODE_LASSO -> {
+                            cb.value.lassoEnd()
+                            lassoPageId = null
+                        }
+                        MODE_MOVE -> cb.value.endSelectionMove()
+                        MODE_PAN -> {
+                            val duration = upTime - down.uptimeMillis
+                            if (!farMoved && duration < 250) {
+                                val s2 = st.value
+                                if (s2.tool == Tool.TEXT && !isStylus && !isPenEraser) {
+                                    val cp = zoom.screenToContent(down.position)
+                                    layoutState.value.pageAt(cp.x, cp.y)?.let {
+                                        cb.value.onTap(it.id, cp.x, cp.y)
+                                    }
+                                } else if (s2.tool == Tool.LASSO) {
+                                    cb.value.onLassoTap()
+                                }
+                            }
+                        }
+                        else -> Unit
+                    }
+                }
+            }
+    ) {
+        drawRect(color = chromeColor, size = size)
+        if (layout.pages.isEmpty()) return@Canvas
+
+        withTransform({
+            translate(zoom.offset.x, zoom.offset.y)
+            scale(zoom.scale, zoom.scale, pivot = Offset.Zero)
+        }) {
+            val visTop = (-zoom.offset.y / zoom.scale) - 80f
+            val visBottom = (size.height - zoom.offset.y) / zoom.scale + 80f
+
+            layout.pages.forEachIndexed { index, page ->
+                val top = layout.tops[index]
+                if (top + page.height < visTop || top > visBottom) return@forEachIndexed
+
+                val content = state.contents[page.id] ?: PageContentDto.EMPTY
+                val version = state.versions[page.id] ?: 0L
+                var cached = pictureCache[page.id]
+                if (cached == null || cached.first != version) {
+                    if (pictureCache.size > 24) pictureCache.clear()
+                    val picture = PagePainter.recordPagePicture(
+                        page, content, state.bitmaps[page.id]
+                    ) { rel -> cb.value.imageDecoder(rel) }
+                    cached = version to picture
+                    pictureCache[page.id] = cached
+                }
+
+                drawIntoCanvas { c ->
+                    c.nativeCanvas.save()
+                    c.nativeCanvas.translate(0f, top)
+                    c.nativeCanvas.drawPicture(cached!!.second)
+                    c.nativeCanvas.restore()
+                }
+
+                drawRect(
+                    color = borderColor,
+                    topLeft = Offset(0f, top),
+                    size = Size(page.width, page.height),
+                    style = Stroke(width = 1f / zoom.scale)
+                )
+            }
+
+            // live stroke
+            liveStroke?.let { ls ->
+                val pid = liveStrokePageId
+                if (pid != null) {
+                    val top = layout.topOf(pid)
+                    if (top != null) {
+                        drawIntoCanvas { c ->
+                            c.nativeCanvas.save()
+                            c.nativeCanvas.translate(0f, top)
+                            PagePainter.drawStroke(c.nativeCanvas, ls)
+                            c.nativeCanvas.restore()
+                        }
+                    }
+                }
+            }
+
+            // live shape preview
+            if (liveParts.isNotEmpty()) {
+                val pid = liveShapePageId
+                if (pid != null) {
+                    val top = layout.topOf(pid)
+                    if (top != null) {
+                        val config = state.penConfigs[Tool.PEN]
+                        if (config != null) {
+                            drawIntoCanvas { c ->
+                                c.nativeCanvas.save()
+                                c.nativeCanvas.translate(0f, top)
+                                liveParts.forEach { pts ->
+                                    PagePainter.drawStroke(
+                                        c.nativeCanvas,
+                                        StrokeDto("preview", "PEN", config.color, config.size, pts)
+                                    )
+                                }
+                                c.nativeCanvas.restore()
+                            }
+                        }
+                    }
+                }
+            }
+
+            // live lasso polygon
+            liveLasso?.let { poly ->
+                if (poly.size > 1) {
+                    val top = lassoPageId?.let { layout.topOf(it) } ?: 0f
+                    val path = Path()
+                    path.moveTo(poly[0].x, poly[0].y + top)
+                    poly.drop(1).forEach { path.lineTo(it.x, it.y + top) }
+                    drawPath(
+                        path = path,
+                        color = lassoColor,
+                        style = Stroke(
+                            width = 1.4f / zoom.scale,
+                            cap = StrokeCap.Round,
+                            join = StrokeJoin.Round,
+                            pathEffect = PathEffect.dashPathEffect(
+                                floatArrayOf(8f / zoom.scale, 5f / zoom.scale)
+                            )
+                        )
+                    )
+                }
+            }
+
+            // selection bboxes
+            if (state.selection.isNotEmpty()) {
+                val pid = state.selectedPageId
+                if (pid != null) {
+                    val top = layout.topOf(pid) ?: 0f
+                    val content = state.contents[pid] ?: PageContentDto.EMPTY
+                    state.selection.forEach { id ->
+                        val bbox: FloatArray? =
+                            content.strokes.find { it.id == id }?.let { InkGeometry.strokeBBox(it, 3f) }
+                                ?: content.texts.find { it.id == id }?.let { t: TextDto ->
+                                    val m = PagePainter.measureText(t)
+                                    floatArrayOf(t.x - 3f, t.y - 3f, t.x + m[0] + 3f, t.y + m[1] + 3f)
+                                }
+                                ?: content.images.find { it.id == id }?.let { img: ImageDto ->
+                                    floatArrayOf(img.x - 3f, img.y - 3f, img.x + img.w + 3f, img.y + img.h + 3f)
+                                }
+                        if (bbox != null) {
+                            drawRoundRect(
+                                color = selectionColor.copy(alpha = 0.65f),
+                                topLeft = Offset(bbox[0], bbox[1] + top),
+                                size = Size(bbox[2] - bbox[0], bbox[3] - bbox[1]),
+                                cornerRadius = CornerRadius(5f),
+                                style = Stroke(width = 1.3f / zoom.scale)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

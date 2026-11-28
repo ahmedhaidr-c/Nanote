@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Nanote</string>
+
+    <string name="cancel">Cancel</string>
+    <string name="ok">OK</string>
+    <string name="save">Save</string>
+    <string name="delete">Delete</string>
+    <string name="rename">Rename</string>
+    <string name="duplicate">Duplicate</string>
+    <string name="share">Share</string>
+    <string name="save_as">Save as…</string>
+    <string name="open">Open</string>
+
+    <!-- Library -->
+    <string name="search_notes">Search notes</string>
+    <string name="all">All</string>
+    <string name="favorites">Favorites</string>
+    <string name="sort">Sort</string>
+    <string name="sort_recent">Recently updated</string>
+    <string name="sort_created">Newest first</string>
+    <string name="sort_title">By title</string>
+    <string name="settings">Settings</string>
+    <string name="new_notebook">New notebook</string>
+    <string name="new_folder">New folder</string>
+    <string name="import_pdf">Import PDF</string>
+    <string name="importing">Importing PDF…</string>
+    <string name="notebook_name">Notebook name</string>
+    <string name="folder_name">Folder name</string>
+    <string name="no_folder">No folder</string>
+    <string name="delete_notebook_title">Delete notebook?</string>
+    <string name="delete_notebook_msg">"%1$s" and all of its pages will be permanently deleted.</string>
+    <string name="delete_folder_title">Delete folder?</string>
+    <string name="delete_folder_msg">Notebooks in this folder will move to All notes.</string>
+    <string name="empty_title">Nothing here yet</string>
+    <string name="empty_subtitle">Create your first notebook or import a PDF to start writing.</string>
+    <string name="pages_count">%1$d pages</string>
+    <string name="untitled">Untitled</string>
+
+    <!-- Editor -->
+    <string name="undo">Undo</string>
+    <string name="redo">Redo</string>
+    <string name="pen">Pen</string>
+    <string name="highlighter">Highlighter</string>
+    <string name="eraser">Eraser</string>
+    <string name="text_tool">Text</string>
+    <string name="lasso">Lasso</string>
+    <string name="shapes">Shapes</string>
+    <string name="shape_line">Line</string>
+    <string name="shape_rect">Rectangle</string>
+    <string name="shape_circle">Circle</string>
+    <string name="shape_arrow">Arrow</string>
+    <string name="add_page">Add page</string>
+    <string name="delete_page">Delete page</string>
+    <string name="template">Page template</string>
+    <string name="template_blank">Blank</string>
+    <string name="template_lined">Lined</string>
+    <string name="template_grid">Grid</string>
+    <string name="template_dots">Dots</string>
+    <string name="page_indicator">%1$d / %2$d</string>
+    <string name="selection_n">%1$d selected</string>
+    <string name="delete_selection">Delete selection</string>
+    <string name="deselect">Deselect</string>
+    <string name="add_text">Add text</string>
+    <string name="edit_text">Edit text</string>
+    <string name="text_placeholder">Write something…</string>
+    <string name="insert_image">Insert image</string>
+    <string name="export_pdf">Export as PDF</string>
+    <string name="export_png">Export page as image</string>
+    <string name="exporting">Exporting…</string>
+    <string name="failed">Something went wrong. Please try again.</string>
+
+    <!-- Settings -->
+    <string name="appearance">Appearance</string>
+    <string name="theme">Theme</string>
+    <string name="theme_system">System default</string>
+    <string name="theme_light">Light</string>
+    <string name="theme_dark">Dark</string>
+    <string name="dynamic_colors">Material You colors</string>
+    <string name="dynamic_colors_desc">Follow wallpaper colors (Android 12+)</string>
+    <string name="writing">Writing</string>
+    <string name="stylus_only">Draw with stylus only</string>
+    <string name="stylus_only_desc">Prevent accidental marks from fingers and palm</string>
+    <string name="default_pen_size">Default pen size</string>
+    <string name="about">About</string>
+    <string name="version">Version</string>
+</resources>

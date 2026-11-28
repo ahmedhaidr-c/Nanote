@@ -1,0 +1,205 @@
+package com.nanote.app.data
+
+import android.net.Uri
+import com.nanote.app.data.db.FolderDao
+import com.nanote.app.data.db.FolderEntity
+import com.nanote.app.data.db.NotebookDao
+import com.nanote.app.data.db.NotebookEntity
+import com.nanote.app.data.db.PageDao
+import com.nanote.app.data.db.PageEntity
+import com.nanote.app.domain.NotebookKind
+import com.nanote.app.domain.PageTemplate
+import com.nanote.app.pdf.PdfOps
+import com.nanote.app.pdf.PdfRenderManager
+import kotlinx.coroutines.flow.Flow
+import java.io.File
+import javax.inject.Inject
+import javax.inject.Singleton
+
+@Singleton
+class LibraryRepository @Inject constructor(
+    private val folderDao: FolderDao,
+    private val notebookDao: NotebookDao,
+    private val pageDao: PageDao,
+    private val noteStore: NoteStore,
+    private val pdfOps: PdfOps,
+    private val renderManager: PdfRenderManager
+) {
+    fun observeNotebooks(): Flow<List<NotebookEntity>> = notebookDao.observeAll()
+    fun observeFavorites(): Flow<List<NotebookEntity>> = notebookDao.observeFavorites()
+    fun observeFolders(): Flow<List<FolderEntity>> = folderDao.observeAll()
+    fun observeNotebook(id: String): Flow<NotebookEntity?> = notebookDao.observe(id)
+    fun searchNotebooks(q: String): Flow<List<NotebookEntity>> = notebookDao.search(q)
+
+    suspend fun pages(notebookId: String): List<PageEntity> = pageDao.pagesFor(notebookId)
+    suspend fun pageById(pageId: String): PageEntity? = pageDao.byId(pageId)
+
+    // ---- folders ----
+
+    suspend fun createFolder(name: String): FolderEntity {
+        val f = FolderEntity(id = noteStore.newId(), name = name.ifBlank { "Folder" })
+        folderDao.upsert(f)
+        return f
+    }
+
+    suspend fun renameFolder(id: String, name: String) {
+        folderDao.byId(id)?.let { folderDao.upsert(it.copy(name = name)) }
+    }
+
+    suspend fun deleteFolder(id: String) {
+        folderDao.notebooksInFolder(id).forEach { notebookDao.moveToFolder(it.id, null) }
+        folderDao.delete(id)
+    }
+
+    // ---- notebooks ----
+
+    suspend fun createNotebook(
+        title: String,
+        folderId: String?,
+        template: PageTemplate,
+        coverIndex: Int
+    ): NotebookEntity {
+        val id = noteStore.newId()
+        val notebook = NotebookEntity(
+            id = id,
+            title = title.ifBlank { "Untitled" },
+            folderId = folderId,
+            coverIndex = coverIndex,
+            kind = NotebookKind.NOTE.name,
+            pageCount = 1
+        )
+        val page = PageEntity(
+            id = noteStore.newId(),
+            notebookId = id,
+            pageIndex = 0,
+            template = template.name
+        )
+        notebookDao.upsert(notebook)
+        pageDao.upsert(page)
+        return notebook
+    }
+
+    suspend fun importPdf(uri: Uri): NotebookEntity? {
+        val title = noteStore.queryDisplayName(uri)?.removeSuffix(".pdf") ?: "PDF"
+        val pdfName = "pdfs/${noteStore.newId()}.pdf"
+        val file = noteStore.pdfFile(pdfName)
+        if (!noteStore.copyUriToFile(uri, file)) return null
+        val (count, sizes) = pdfOps.inspectPdf(file)
+        if (count <= 0) {
+            file.delete()
+            return null
+        }
+        val id = noteStore.newId()
+        val notebook = NotebookEntity(
+            id = id,
+            title = title.ifBlank { "PDF" },
+            coverIndex = 1,
+            kind = NotebookKind.PDF.name,
+            pdfPath = pdfName,
+            pageCount = count
+        )
+        notebookDao.upsert(notebook)
+        val pages = (0 until count).map { i ->
+            PageEntity(
+                id = noteStore.newId(),
+                notebookId = id,
+                pageIndex = i,
+                template = "PDF",
+                width = sizes[i].first,
+                height = sizes[i].second,
+                pdfPageIndex = i
+            )
+        }
+        pageDao.upsertAll(pages)
+        return notebook
+    }
+
+    suspend fun deleteNotebook(id: String) {
+        notebookDao.delete(id)
+        noteStore.deleteNotebook(id)
+    }
+
+    suspend fun renameNotebook(id: String, title: String) =
+        notebookDao.rename(id, title, System.currentTimeMillis())
+
+    suspend fun setFavorite(id: String, fav: Boolean) =
+        notebookDao.setFavorite(id, fav, System.currentTimeMillis())
+
+    suspend fun moveToFolder(id: String, folderId: String?) =
+        notebookDao.moveToFolder(id, folderId)
+
+    suspend fun duplicateNotebook(id: String) {
+        val nb = notebookDao.byId(id) ?: return
+        val pages = pageDao.pagesFor(id)
+        val newNbId = noteStore.newId()
+        val pageMap = pages.associate { it.id to noteStore.newId() }
+        noteStore.copyNotebook(id, newNbId, pageMap)
+        val now = System.currentTimeMillis()
+        notebookDao.upsert(
+            nb.copy(
+                id = newNbId,
+                title = nb.title + " 2",
+                createdAt = now,
+                updatedAt = now,
+                pageCount = pages.size
+            )
+        )
+        pageDao.upsertAll(pages.map { it.copy(id = pageMap[it.id]!!, notebookId = newNbId) })
+    }
+
+    suspend fun touchNotebook(id: String, page: Int) =
+        notebookDao.touch(id, System.currentTimeMillis(), page)
+
+    fun pdfFileFor(nb: NotebookEntity): File? = nb.pdfPath?.let { noteStore.pdfFile(it) }
+
+    // ---- pages ----
+
+    suspend fun addPage(
+        notebookId: String,
+        index: Int,
+        template: String,
+        width: Float,
+        height: Float
+    ): PageEntity {
+        val page = PageEntity(
+            id = noteStore.newId(),
+            notebookId = notebookId,
+            pageIndex = index,
+            template = template,
+            width = width,
+            height = height
+        )
+        pageDao.insertAt(page)
+        notebookDao.byId(notebookId)?.let {
+            notebookDao.upsert(
+                it.copy(pageCount = it.pageCount + 1, updatedAt = System.currentTimeMillis())
+            )
+        }
+        return page
+    }
+
+    suspend fun insertPageEntity(page: PageEntity) {
+        pageDao.insertAt(page)
+        notebookDao.byId(page.notebookId)?.let {
+            notebookDao.upsert(
+                it.copy(pageCount = it.pageCount + 1, updatedAt = System.currentTimeMillis())
+            )
+        }
+    }
+
+    suspend fun deletePageEntity(page: PageEntity) {
+        pageDao.deleteAt(page)
+        notebookDao.byId(page.notebookId)?.let {
+            notebookDao.upsert(
+                it.copy(
+                    pageCount = (it.pageCount - 1).coerceAtLeast(0),
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+        }
+    }
+
+    suspend fun setTemplate(pageId: String, template: String) {
+        pageDao.byId(pageId)?.let { pageDao.upsert(it.copy(template = template)) }
+    }
+}

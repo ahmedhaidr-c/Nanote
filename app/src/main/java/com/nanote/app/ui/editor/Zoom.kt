@@ -1,0 +1,97 @@
+package com.nanote.app.ui.editor
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.IntSize
+
+/**
+ * Pan/zoom state for the editor canvas.
+ * Screen position = content position * scale + offset.
+ * Content units are PDF points (1/72").
+ */
+class ZoomState {
+    var scale by mutableFloatStateOf(1f)
+        private set
+    var offset by mutableStateOf(Offset.Zero)
+        private set
+
+    private var initialized = false
+    private var contentW = 0f
+    private var contentH = 0f
+    private var viewport = IntSize.Zero
+
+    fun updateContent(contentWidth: Float, contentHeight: Float) {
+        contentW = contentWidth
+        contentH = contentHeight
+        maybeInit()
+        clamp()
+    }
+
+    fun updateViewport(size: IntSize) {
+        viewport = size
+        maybeInit()
+        clamp()
+    }
+
+    val fitScale: Float
+        get() = if (viewport == IntSize.Zero || contentW <= 0f) 1f
+        else viewport.width / contentW
+
+    fun screenToContent(p: Offset): Offset =
+        Offset((p.x - offset.x) / scale, (p.y - offset.y) / scale)
+
+    fun panBy(delta: Offset) {
+        offset += delta
+        clamp()
+    }
+
+    fun zoomBy(zoomFactor: Float, centroid: Offset) {
+        val minS = fitScale * 0.75f
+        val newScale = (scale * zoomFactor).coerceIn(minS, 12f)
+        val k = newScale / scale
+        offset = Offset(
+            centroid.x - (centroid.x - offset.x) * k,
+            centroid.y - (centroid.y - offset.y) * k
+        )
+        scale = newScale
+        clamp()
+    }
+
+    /** Centers content point [content] at screen point [screen]. */
+    fun focusOn(content: Offset, screen: Offset, targetScale: Float? = null) {
+        val newScale = targetScale?.coerceIn(fitScale * 0.75f, 12f) ?: scale
+        scale = newScale
+        offset = Offset(
+            screen.x - content.x * newScale,
+            screen.y - content.y * newScale
+        )
+        clamp()
+    }
+
+    /** Brings content-space y to the top of the viewport. */
+    fun scrollToContentY(y: Float) {
+        offset = Offset(offset.x, -y * scale)
+        clamp()
+    }
+
+    private fun maybeInit() {
+        if (initialized || viewport == IntSize.Zero || contentW <= 0f) return
+        initialized = true
+        scale = viewport.width / contentW
+        offset = Offset(0f, 0f)
+    }
+
+    private fun clamp() {
+        if (viewport == IntSize.Zero || contentW <= 0f) return
+        val cw = contentW * scale
+        val ch = contentH * scale
+        val vw = viewport.width.toFloat()
+        val vh = viewport.height.toFloat()
+        val ox = if (cw <= vw) (vw - cw) / 2f else offset.x.coerceIn(vw - cw, 0f)
+        val oy = if (ch <= vh) 0f else offset.y.coerceIn(vh - ch, 0f)
+        offset = Offset(ox, oy)
+    }
+}

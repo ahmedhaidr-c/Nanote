@@ -1,0 +1,130 @@
+package com.nanote.app.ui.library
+
+import android.net.Uri
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.nanote.app.data.LibraryRepository
+import com.nanote.app.data.db.FolderEntity
+import com.nanote.app.data.db.NotebookEntity
+import com.nanote.app.domain.PageTemplate
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import javax.inject.Inject
+
+enum class LibraryFilter { ALL, FAVORITES }
+enum class LibrarySort { RECENT, CREATED, TITLE }
+
+data class LibraryUiState(
+    val notebooks: List<NotebookEntity> = emptyList(),
+    val folders: List<FolderEntity> = emptyList(),
+    val query: String = "",
+    val filter: LibraryFilter = LibraryFilter.ALL,
+    val folderId: String? = null,
+    val sort: LibrarySort = LibrarySort.RECENT,
+    val loading: Boolean = true,
+    val importing: Boolean = false,
+    val exporting: Boolean = false
+)
+
+@HiltViewModel
+class LibraryViewModel @Inject constructor(
+    private val repo: LibraryRepository
+) : ViewModel() {
+
+    private val query = MutableStateFlow("")
+    private val filter = MutableStateFlow(LibraryFilter.ALL)
+    private val folderId = MutableStateFlow<String?>(null)
+    private val sort = MutableStateFlow(LibrarySort.RECENT)
+    private val importing = MutableStateFlow(false)
+    private val exporting = MutableStateFlow(false)
+
+    private data class Filters(
+        val query: String,
+        val filter: LibraryFilter,
+        val folderId: String?,
+        val sort: LibrarySort
+    )
+
+    val state: StateFlow<LibraryUiState> = combine(
+        repo.observeNotebooks(),
+        repo.observeFolders(),
+        combine(query, filter, folderId, sort) { q, f, fid, s -> Filters(q, f, fid, s) },
+        importing,
+        exporting
+    ) { notebooks, folders, f, imp, exp ->
+        var list = notebooks.asSequence()
+        if (f.filter == LibraryFilter.FAVORITES) list = list.filter { it.favorite }
+        if (f.folderId != null) list = list.filter { it.folderId == f.folderId }
+        if (f.query.isNotBlank()) {
+            list = list.filter { it.title.contains(f.query, ignoreCase = true) }
+        }
+        val sorted = when (f.sort) {
+            LibrarySort.RECENT -> list.sortedByDescending { it.updatedAt }
+            LibrarySort.CREATED -> list.sortedByDescending { it.createdAt }
+            LibrarySort.TITLE -> list.sortedBy { it.title.lowercase() }
+        }.toList()
+        LibraryUiState(
+            notebooks = sorted,
+            folders = folders,
+            query = f.query,
+            filter = f.filter,
+            folderId = f.folderId,
+            sort = f.sort,
+            loading = false,
+            importing = imp,
+            exporting = exp
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), LibraryUiState())
+
+    fun setQuery(q: String) { query.value = q }
+    fun setFilter(f: LibraryFilter) { filter.value = f }
+    fun setFolder(id: String?) { folderId.value = id }
+    fun setSort(s: LibrarySort) { sort.value = s }
+
+    fun createFolder(name: String) = viewModelScope.launch { repo.createFolder(name) }
+    fun renameFolder(id: String, name: String) = viewModelScope.launch { repo.renameFolder(id, name) }
+    fun deleteFolder(id: String) = viewModelScope.launch { repo.deleteFolder(id) }
+
+    fun createNotebook(
+        title: String,
+        template: PageTemplate,
+        folderId: String?,
+        onCreated: (String) -> Unit
+    ) = viewModelScope.launch {
+        val nb = repo.createNotebook(title, folderId, template, (0..7).random())
+        onCreated(nb.id)
+    }
+
+    fun importPdf(uri: Uri, onImported: (String) -> Unit, onError: () -> Unit) =
+        viewModelScope.launch {
+            importing.value = true
+            try {
+                val nb = repo.importPdf(uri)
+                if (nb != null) onImported(nb.id) else onError()
+            } catch (e: Exception) {
+                onError()
+            } finally {
+                importing.value = false
+            }
+        }
+
+    fun deleteNotebook(id: String) = viewModelScope.launch { repo.deleteNotebook(id) }
+    fun renameNotebook(id: String, title: String) = viewModelScope.launch {
+        repo.renameNotebook(id, title)
+    }
+
+    fun setFavorite(id: String, fav: Boolean) = viewModelScope.launch {
+        repo.setFavorite(id, fav)
+    }
+
+    fun moveToFolder(id: String, folderId: String?) = viewModelScope.launch {
+        repo.moveToFolder(id, folderId)
+    }
+
+    fun duplicate(id: String) = viewModelScope.launch { repo.duplicateNotebook(id) }
+}

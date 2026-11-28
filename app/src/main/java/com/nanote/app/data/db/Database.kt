@@ -1,0 +1,171 @@
+package com.nanote.app.data.db
+
+import androidx.room.Dao
+import androidx.room.Database
+import androidx.room.Entity
+import androidx.room.ForeignKey
+import androidx.room.Index
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.PrimaryKey
+import androidx.room.Query
+import androidx.room.RoomDatabase
+import androidx.room.Transaction
+import kotlinx.coroutines.flow.Flow
+
+@Entity(tableName = "folders")
+data class FolderEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val colorIndex: Int = 0,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "notebooks",
+    foreignKeys = [
+        ForeignKey(
+            entity = FolderEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["folderId"],
+            onDelete = ForeignKey.SET_NULL
+        )
+    ],
+    indices = [Index("folderId")]
+)
+data class NotebookEntity(
+    @PrimaryKey val id: String,
+    val title: String,
+    val folderId: String? = null,
+    val coverIndex: Int = 0,
+    val kind: String = "NOTE",
+    val pdfPath: String? = null,
+    val pageCount: Int = 0,
+    val favorite: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis(),
+    val currentPageIndex: Int = 0
+)
+
+@Entity(
+    tableName = "pages",
+    foreignKeys = [
+        ForeignKey(
+            entity = NotebookEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["notebookId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index("notebookId"), Index("pageIndex")]
+)
+data class PageEntity(
+    @PrimaryKey val id: String,
+    val notebookId: String,
+    val pageIndex: Int,
+    val template: String = "LINED",
+    val width: Float = 595f,
+    val height: Float = 842f,
+    val pdfPageIndex: Int = -1
+)
+
+@Dao
+interface FolderDao {
+    @Query("SELECT * FROM folders ORDER BY name ASC")
+    fun observeAll(): Flow<List<FolderEntity>>
+
+    @Query("SELECT * FROM folders WHERE id = :id")
+    suspend fun byId(id: String): FolderEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(folder: FolderEntity)
+
+    @Query("DELETE FROM folders WHERE id = :id")
+    suspend fun delete(id: String)
+
+    @Query("SELECT * FROM notebooks WHERE folderId = :id")
+    suspend fun notebooksInFolder(id: String): List<NotebookEntity>
+}
+
+@Dao
+interface NotebookDao {
+    @Query("SELECT * FROM notebooks ORDER BY updatedAt DESC")
+    fun observeAll(): Flow<List<NotebookEntity>>
+
+    @Query("SELECT * FROM notebooks WHERE favorite = 1 ORDER BY updatedAt DESC")
+    fun observeFavorites(): Flow<List<NotebookEntity>>
+
+    @Query("SELECT * FROM notebooks WHERE title LIKE '%' || :query || '%' ORDER BY updatedAt DESC")
+    fun search(query: String): Flow<List<NotebookEntity>>
+
+    @Query("SELECT * FROM notebooks WHERE id = :id")
+    suspend fun byId(id: String): NotebookEntity?
+
+    @Query("SELECT * FROM notebooks WHERE id = :id")
+    fun observe(id: String): Flow<NotebookEntity?>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(notebook: NotebookEntity)
+
+    @Query("UPDATE notebooks SET favorite = :favorite, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun setFavorite(id: String, favorite: Boolean, updatedAt: Long)
+
+    @Query("UPDATE notebooks SET title = :title, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun rename(id: String, title: String, updatedAt: Long)
+
+    @Query("UPDATE notebooks SET updatedAt = :updatedAt, currentPageIndex = :page WHERE id = :id")
+    suspend fun touch(id: String, updatedAt: Long, page: Int)
+
+    @Query("DELETE FROM notebooks WHERE id = :id")
+    suspend fun delete(id: String)
+
+    @Query("UPDATE notebooks SET folderId = :folderId WHERE id = :id")
+    suspend fun moveToFolder(id: String, folderId: String?)
+}
+
+@Dao
+interface PageDao {
+    @Query("SELECT * FROM pages WHERE notebookId = :notebookId ORDER BY pageIndex ASC")
+    suspend fun pagesFor(notebookId: String): List<PageEntity>
+
+    @Query("SELECT * FROM pages WHERE id = :id")
+    suspend fun byId(id: String): PageEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(page: PageEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(pages: List<PageEntity>)
+
+    @Query("DELETE FROM pages WHERE id = :id")
+    suspend fun delete(id: String)
+
+    @Query("UPDATE pages SET pageIndex = pageIndex + 1 WHERE notebookId = :notebookId AND pageIndex >= :from")
+    suspend fun shiftUp(notebookId: String, from: Int)
+
+    @Query("UPDATE pages SET pageIndex = pageIndex - 1 WHERE notebookId = :notebookId AND pageIndex > :from")
+    suspend fun shiftDown(notebookId: String, from: Int)
+
+    @Transaction
+    suspend fun insertAt(page: PageEntity) {
+        shiftUp(page.notebookId, page.pageIndex)
+        upsert(page)
+    }
+
+    @Transaction
+    suspend fun deleteAt(page: PageEntity) {
+        delete(page.id)
+        shiftDown(page.notebookId, page.pageIndex)
+    }
+}
+
+@Database(
+    entities = [FolderEntity::class, NotebookEntity::class, PageEntity::class],
+    version = 1,
+    exportSchema = false
+)
+abstract class AppDatabase : RoomDatabase() {
+    abstract fun folderDao(): FolderDao
+    abstract fun notebookDao(): NotebookDao
+    abstract fun pageDao(): PageDao
+}

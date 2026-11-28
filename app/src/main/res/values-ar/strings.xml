@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Nanote</string>
+
+    <string name="cancel">إلغاء</string>
+    <string name="ok">موافق</string>
+    <string name="save">حفظ</string>
+    <string name="delete">حذف</string>
+    <string name="rename">إعادة تسمية</string>
+    <string name="duplicate">تكرار</string>
+    <string name="share">مشاركة</string>
+    <string name="save_as">حفظ باسم…</string>
+    <string name="open">فتح</string>
+
+    <!-- Library -->
+    <string name="search_notes">بحث في الملاحظات</string>
+    <string name="all">الكل</string>
+    <string name="favorites">المفضلة</string>
+    <string name="sort">ترتيب</string>
+    <string name="sort_recent">الأحدث تعديلاً</string>
+    <string name="sort_created">الأحدث إنشاءً</string>
+    <string name="sort_title">حسب العنوان</string>
+    <string name="settings">الإعدادات</string>
+    <string name="new_notebook">دفتر جديد</string>
+    <string name="new_folder">مجلد جديد</string>
+    <string name="import_pdf">استيراد PDF</string>
+    <string name="importing">جارٍ استيراد PDF…</string>
+    <string name="notebook_name">اسم الدفتر</string>
+    <string name="folder_name">اسم المجلد</string>
+    <string name="no_folder">بدون مجلد</string>
+    <string name="delete_notebook_title">حذف الدفتر؟</string>
+    <string name="delete_notebook_msg">سيتم حذف "%1$s" وجميع صفحاته نهائياً.</string>
+    <string name="delete_folder_title">حذف المجلد؟</string>
+    <string name="delete_folder_msg">سيتم نقل الدفاتر إلى كل الملاحظات.</string>
+    <string name="empty_title">لا يوجد شيء هنا بعد</string>
+    <string name="empty_subtitle">أنشئ أول دفتر لك أو استورد ملف PDF لبدء الكتابة.</string>
+    <string name="pages_count">%1$d صفحة</string>
+    <string name="untitled">بدون عنوان</string>
+
+    <!-- Editor -->
+    <string name="undo">رجوع</string>
+    <string name="redo">تقدم</string>
+    <string name="pen">قلم</string>
+    <string name="highlighter">قلم تحديد</string>
+    <string name="eraser">ممحاة</string>
+    <string name="text_tool">نص</string>
+    <string name="lasso">تحديد حر</string>
+    <string name="shapes">أشكال</string>
+    <string name="shape_line">خط</string>
+    <string name="shape_rect">مستطيل</string>
+    <string name="shape_circle">دائرة</string>
+    <string name="shape_arrow">سهم</string>
+    <string name="add_page">إضافة صفحة</string>
+    <string name="delete_page">حذف الصفحة</string>
+    <string name="template">قالب الصفحة</string>
+    <string name="template_blank">فارغ</string>
+    <string name="template_lined">مسطر</string>
+    <string name="template_grid">شبكة</string>
+    <string name="template_dots">منقّط</string>
+    <string name="page_indicator">%1$d / %2$d</string>
+    <string name="selection_n">تم تحديد %1$d</string>
+    <string name="delete_selection">حذف المحدد</string>
+    <string name="deselect">إلغاء التحديد</string>
+    <string name="add_text">إضافة نص</string>
+    <string name="edit_text">تعديل النص</string>
+    <string name="text_placeholder">اكتب شيئاً…</string>
+    <string name="insert_image">إدراج صورة</string>
+    <string name="export_pdf">تصدير PDF</string>
+    <string name="export_png">تصدير الصفحة كصورة</string>
+    <string name="exporting">جارٍ التصدير…</string>
+    <string name="failed">حدث خطأ ما. حاول مرة أخرى.</string>
+
+    <!-- Settings -->
+    <string name="appearance">المظهر</string>
+    <string name="theme">السمة</string>
+    <string name="theme_system">حسب النظام</string>
+    <string name="theme_light">فاتح</string>
+    <string name="theme_dark">داكن</string>
+    <string name="dynamic_colors">ألوان Material You</string>
+    <string name="dynamic_colors_desc">اتباع ألوان الخلفية (أندرويد 12+)</string>
+    <string name="writing">الكتابة</string>
+    <string name="stylus_only">الكتابة بالقلم فقط</string>
+    <string name="stylus_only_desc">منع البصمات العرضية من الأصابع والكف</string>
+    <string name="default_pen_size">حجم القلم الافتراضي</string>
+    <string name="about">حول التطبيق</string>
+    <string name="version">الإصدار</string>
+</resources>
