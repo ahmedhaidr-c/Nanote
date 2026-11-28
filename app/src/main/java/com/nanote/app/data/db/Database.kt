@@ -11,6 +11,8 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.RoomDatabase
 import androidx.room.Transaction
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Entity(tableName = "folders")
@@ -66,8 +68,12 @@ data class PageEntity(
     val template: String = "LINED",
     val width: Float = 595f,
     val height: Float = 842f,
-    val pdfPageIndex: Int = -1
-)
+    val pdfPageIndex: Int = -1,
+    /** Paper background color (ARGB). -1 = white/unset. */
+    val bgColor: Long = -1L
+) {
+    val hasBgColor: Boolean get() = bgColor >= 0
+}
 
 @Dao
 interface FolderDao {
@@ -157,11 +163,30 @@ interface PageDao {
         delete(page.id)
         shiftDown(page.notebookId, page.pageIndex)
     }
+
+    /** Atomically rewrites the pageIndex of every page (drag & drop reorder). */
+    @Transaction
+    suspend fun reorderAll(pages: List<PageEntity>) {
+        upsertAll(pages)
+    }
+
+    @Query("UPDATE pages SET width = :w, height = :h WHERE id = :id")
+    suspend fun resize(id: String, w: Float, h: Float)
+
+    @Query("UPDATE pages SET bgColor = :color WHERE id = :id")
+    suspend fun setBgColor(id: String, color: Long)
+}
+
+/** Adds pages.bgColor (paper background color) without touching existing data. */
+val MIGRATION_1_2 = object : Migration(1, 2) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE pages ADD COLUMN bgColor INTEGER NOT NULL DEFAULT -1")
+    }
 }
 
 @Database(
     entities = [FolderEntity::class, NotebookEntity::class, PageEntity::class],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {

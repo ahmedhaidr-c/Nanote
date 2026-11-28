@@ -1,0 +1,184 @@
+package com.nanote.app.pdf
+
+import android.content.Context
+import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.text.PDFTextStripper
+import com.tom_roush.pdfbox.text.TextPosition
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.io.File
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/** One selectable word on a page, in page-local PDF points (origin = top-left). */
+data class WordBox(
+    val text: String,
+    val x0: Float,
+    val y0: Float,      // top of the line
+    val x1: Float,
+    val y1: Float,     // bottom of the line
+    val lineTop: Float,
+    val lineBottom: Float,
+    val lineIndex: Int
+) {
+    val midY: Float get() = (lineTop + lineBottom) / 2f
+    val midX: Float get() = (x0 + x1) / 2f
+}
+
+/**
+ * Extracts the real text layer of a PDF page (not the rendered image) with the
+ * exact position of every word, so the editor can build a true text-selection
+ * system on top of imported documents.
+ *
+ * Results are cached per (file, page) — extraction happens once, selection
+ * afterwards is pure in-memory geometry.
+ */
+@Singleton
+class PdfTextExtractor @Inject constructor(
+    @ApplicationContext private val context: Context
+) {
+    private val mutex = Mutex()
+    private val cache = HashMap<String, List<WordBox>>()
+    @Volatile private var resourcesInitialized = false
+
+    /** Words of [pageIndex] (0-based), in reading order (line by line, left to right). */
+    suspend fun pageWords(file: File, pageIndex: Int): List<WordBox> =
+        withContext(Dispatchers.IO) {
+            val key = "${file.absolutePath}#$pageIndex"
+            mutex.withLock {
+                cache[key]?.let { return@withLock it }
+            }
+            val words = runCatching { extractLocked(file, pageIndex) }.getOrDefault(emptyList())
+            mutex.withLock { cache[key] = words }
+            words
+        }
+
+    /** Pre-extracts several pages (used by document search). */
+    suspend fun pageWordsBulk(file: File, pageIndices: IntRange): Map<Int, List<WordBox>> =
+        withContext(Dispatchers.IO) {
+            pageIndices.associateWith { idx ->
+                val key = "${file.absolutePath}#$idx"
+                val cached = mutex.withLock { cache[key] }
+                cached ?: runCatching { extractLocked(file, idx) }.getOrDefault(emptyList())
+                    .also { w -> mutex.withLock { cache[key] = w } }
+            }
+        }
+
+    fun cachedWords(file: File, pageIndex: Int): List<WordBox>? =
+        cache["${file.absolutePath}#$pageIndex"]
+
+    private fun extractLocked(file: File, pageIndex: Int): List<WordBox> {
+        if (!resourcesInitialized) {
+            PDFBoxResourceLoader.init(context)
+            resourcesInitialized = true
+        }
+        PDDocument.load(file).use { doc ->
+            if (pageIndex < 0 || pageIndex >= doc.numberOfPages) return emptyList()
+            val stripper = object : PDFTextStripper() {
+                val out = ArrayList<WordBox>()
+                override fun writeString(text: String, positions: List<TextPosition>) {
+                    if (positions.isEmpty()) return
+                    var current = StringBuilder()
+                    var startX = -1f
+                    var endX = 0f
+                    var fontSize = 0f
+                    var baselineY = 0f
+                    fun flush() {
+                        val word = current.toString().trim()
+                        if (word.isNotEmpty() && startX >= 0f) {
+                            out.add(
+                                WordBox(
+                                    text = word,
+                                    x0 = startX,
+                                    y0 = baselineY - fontSize,
+                                    x1 = endX,
+                                    y1 = baselineY,
+                                    lineTop = baselineY - fontSize,
+                                    lineBottom = baselineY,
+                                    lineIndex = 0
+                                )
+                            )
+                        }
+                        current = StringBuilder()
+                        startX = -1f
+                        fontSize = 0f
+                    }
+                    positions.forEach { tp ->
+                        val str = tp.unicode ?: return@forEach
+                        for (ch in str) {
+                            if (ch == ' ' || ch == '\u00A0') {
+                                flush()
+                            } else {
+                                if (current.isEmpty()) {
+                                    startX = tp.xDirAdj
+                                    baselineY = tp.yDirAdj
+                                    fontSize = tp.fontSizeInPt
+                                }
+                                endX = tp.xDirAdj + tp.widthDirAdj
+                                if (tp.fontSizeInPt > fontSize) fontSize = tp.fontSizeInPt
+                                current.append(ch)
+                            }
+                        }
+                    }
+                    flush()
+                }
+            }
+            stripper.sortByPosition = true
+            stripper.startPage = pageIndex + 1   // 1-based
+            stripper.endPage = pageIndex + 1
+            stripper.getText(doc)
+            return normalize(stripper.out)
+        }
+    }
+
+    /**
+     * Groups words into lines, assigns stable line indexes and line extents.
+     * Arabic/RTL lines are ordered right-to-left so the selected text reads
+     * naturally (word 0 = rightmost).
+     */
+    private fun normalize(words: List<WordBox>): List<WordBox> {
+        if (words.isEmpty()) return words
+        // Group by baseline (rounded).
+        data class Line(val top: Float, val bottom: Float, val rtl: Boolean)
+        val lines = ArrayList<Line>()
+        val lineIndexByWord = IntArray(words.size)
+        words.forEachIndexed { i, w ->
+            val key = Math.round((w.lineTop + w.lineBottom) / 2f)
+            var idx = lines.indexOfFirst {
+                Math.abs(Math.round((it.top + it.bottom) / 2f) - key) <= Math.max(2f, (it.bottom - it.top) * 0.4f)
+            }
+            val rtl = isRtlText(w.text)
+            if (idx < 0) {
+                lines.add(Line(w.lineTop, w.lineBottom, rtl))
+                idx = lines.size - 1
+            } else {
+                val l = lines[idx]
+                lines[idx] = Line(minOf(l.top, w.lineTop), maxOf(l.bottom, w.lineBottom), l.rtl || rtl)
+            }
+            lineIndexByWord[i] = idx
+        }
+        // Sort within each line: left-to-right for LTR lines, right-to-left
+        // for RTL (Arabic) lines.
+        val result = words.mapIndexed { i, w ->
+            val l = lines[lineIndexByWord[i]]
+            w.copy(lineIndex = lineIndexByWord[i], lineTop = l.top, lineBottom = l.bottom)
+        }
+        return result.sortedWith(
+            compareBy({ it.lineIndex }, { if (lines[it.lineIndex].rtl) -it.x0 else it.x0 })
+        )
+    }
+
+    /** True when the text is mostly Arabic/Hebrew/Persian glyphs. */
+    private fun isRtlText(text: String): Boolean {
+        if (text.isEmpty()) return false
+        var rtl = 0
+        for (c in text) {
+            if (c in '\u0590'..'\u08FF' || c in '\uFB50'..'\uFDFF' || c in '\uFE70'..'\uFEFF') rtl++
+        }
+        return rtl * 2 >= text.length
+    }
+}

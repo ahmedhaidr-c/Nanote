@@ -5,7 +5,8 @@ import kotlinx.serialization.Serializable
 /** Tools available in the editor. */
 enum class Tool {
     PEN, HIGHLIGHTER, ERASER, TEXT, LASSO, HAND,
-    SHAPE_LINE, SHAPE_RECT, SHAPE_CIRCLE, SHAPE_ARROW
+    SHAPE_LINE, SHAPE_RECT, SHAPE_CIRCLE, SHAPE_ARROW,
+    TEXT_SELECT
 }
 
 /** Paper templates for note pages. */

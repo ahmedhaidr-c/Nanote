@@ -38,6 +38,16 @@ object PagePainter {
 
     private val fillPaint = Paint().apply { color = Color.WHITE }
 
+    /** Paper background colors offered for note pages. */
+    val paperColors = listOf(
+        0xFFFFFFFFL, // white
+        0xFFFFF8E1L, // cream
+        0xFFFAF3E0L, // ivory
+        0xFFF1F5F9L, // light slate
+        0xFFEFF6FFL, // light sky
+        0xFFECFDF5L  // light mint
+    )
+
     private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xFFC8D3E2.toInt()
         strokeWidth = 0.7f
@@ -57,6 +67,7 @@ object PagePainter {
         val w = page.width
         val h = page.height
         if (page.pdfPageIndex >= 0) return // PDF pages draw their bitmap instead
+        fillPaint.color = if (page.hasBgColor) page.bgColor.toInt() else Color.WHITE
         canvas.drawRect(0f, 0f, w, h, fillPaint)
         val template = runCatching { PageTemplate.valueOf(page.template) }.getOrNull() ?: return
         when (template) {
@@ -243,6 +254,7 @@ object PagePainter {
             page.height.toInt().coerceAtLeast(1)
         )
         if (pdfBitmap != null) {
+            fillPaint.color = if (page.hasBgColor) page.bgColor.toInt() else Color.WHITE
             canvas.drawRect(0f, 0f, page.width, page.height, fillPaint)
             canvas.drawBitmap(
                 pdfBitmap, null,

@@ -47,10 +47,19 @@ data class ToolSettings(
     companion object {
         /** Default floating-toolbar order (ids of customizable tools). */
         val DEFAULT_TOOLBAR = listOf(
-            "PEN", "HIGHLIGHTER", "ERASER", "LASSO", "TEXT", "SHAPE", "IMAGE"
+            "PEN", "HIGHLIGHTER", "ERASER", "LASSO", "TEXT", "TEXT_SELECT", "SHAPE", "IMAGE"
         )
     }
 }
+
+/** Persisted editor appearance preferences. */
+@Serializable
+data class EditorPrefs(
+    /** Show the main floating toolbar at the top of the screen instead of the bottom. */
+    val toolbarAtTop: Boolean = false,
+    /** Package name of the AI assistant used by the "Ask AI" action ("" = none). */
+    val aiAppPackage: String = ""
+)
 
 @Singleton
 class SettingsRepository @Inject constructor(
@@ -63,6 +72,7 @@ class SettingsRepository @Inject constructor(
         val PEN_COLOR = longPreferencesKey("pen_color")
         val PEN_SIZE = floatPreferencesKey("pen_size")
         val TOOL_SETTINGS = stringPreferencesKey("tool_settings_json")
+        val EDITOR_PREFS = stringPreferencesKey("editor_prefs_json")
     }
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -82,6 +92,12 @@ class SettingsRepository @Inject constructor(
         val raw = p[Keys.TOOL_SETTINGS]
         if (raw.isNullOrBlank()) ToolSettings()
         else runCatching { json.decodeFromString<ToolSettings>(raw) }.getOrDefault(ToolSettings())
+    }
+
+    val editorPrefs: Flow<EditorPrefs> = context.dataStore.data.map { p ->
+        val raw = p[Keys.EDITOR_PREFS]
+        if (raw.isNullOrBlank()) EditorPrefs()
+        else runCatching { json.decodeFromString<EditorPrefs>(raw) }.getOrDefault(EditorPrefs())
     }
 
     suspend fun setThemeMode(mode: ThemeMode) {
@@ -106,5 +122,28 @@ class SettingsRepository @Inject constructor(
     suspend fun setToolSettings(value: ToolSettings) {
         val encoded = json.encodeToString(value)
         context.dataStore.edit { it[Keys.TOOL_SETTINGS] = encoded }
+    }
+
+    suspend fun setEditorPrefs(value: EditorPrefs) {
+        val encoded = json.encodeToString(value)
+        context.dataStore.edit { it[Keys.EDITOR_PREFS] = encoded }
+    }
+
+    suspend fun setToolbarAtTop(value: Boolean) {
+        context.dataStore.edit { p ->
+            val raw = p[Keys.EDITOR_PREFS]
+            val cur = if (raw.isNullOrBlank()) EditorPrefs()
+            else runCatching { json.decodeFromString<EditorPrefs>(raw) }.getOrDefault(EditorPrefs())
+            p[Keys.EDITOR_PREFS] = json.encodeToString(cur.copy(toolbarAtTop = value))
+        }
+    }
+
+    suspend fun setAiAppPackage(pkg: String) {
+        context.dataStore.edit { p ->
+            val raw = p[Keys.EDITOR_PREFS]
+            val cur = if (raw.isNullOrBlank()) EditorPrefs()
+            else runCatching { json.decodeFromString<EditorPrefs>(raw) }.getOrDefault(EditorPrefs())
+            p[Keys.EDITOR_PREFS] = json.encodeToString(cur.copy(aiAppPackage = pkg))
+        }
     }
 }

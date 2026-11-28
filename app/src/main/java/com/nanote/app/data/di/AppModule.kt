@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.Room
 import com.nanote.app.data.db.AppDatabase
 import com.nanote.app.data.db.FolderDao
+import com.nanote.app.data.db.MIGRATION_1_2
 import com.nanote.app.data.db.NotebookDao
 import com.nanote.app.data.db.PageDao
 import dagger.Module
@@ -21,7 +22,8 @@ object AppModule {
     @Singleton
     fun provideDatabase(@ApplicationContext context: Context): AppDatabase =
         Room.databaseBuilder(context, AppDatabase::class.java, "nanote.db")
-            .fallbackToDestructiveMigration()
+            // Real migrations only — never wipe user notebooks on upgrade.
+            .addMigrations(MIGRATION_1_2)
             .build()
 
     @Provides

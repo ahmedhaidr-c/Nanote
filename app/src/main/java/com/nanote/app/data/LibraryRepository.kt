@@ -202,4 +202,24 @@ class LibraryRepository @Inject constructor(
     suspend fun setTemplate(pageId: String, template: String) {
         pageDao.byId(pageId)?.let { pageDao.upsert(it.copy(template = template)) }
     }
+
+    suspend fun setPaperSize(pageId: String, w: Float, h: Float) {
+        pageDao.resize(pageId, w, h)
+    }
+
+    suspend fun setBgColor(pageId: String, color: Long) {
+        pageDao.setBgColor(pageId, color)
+    }
+
+    /** Inserts a copy of [page] (same template/size/background) right after it. */
+    suspend fun duplicatePage(page: PageEntity): PageEntity {
+        val copy = page.copy(id = noteStore.newId(), pageIndex = page.pageIndex + 1)
+        pageDao.insertAt(copy)
+        return copy
+    }
+
+    /** Persists a full drag & drop page reorder (already reindexed). */
+    suspend fun reorderPages(pages: List<PageEntity>) {
+        pageDao.reorderAll(pages)
+    }
 }
