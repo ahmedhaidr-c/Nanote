@@ -23,7 +23,7 @@ enum class LibraryFilter { ALL, FAVORITES }
 enum class LibrarySort { RECENT, CREATED, TITLE }
 
 /** Bottom navigation destinations of the library. */
-enum class LibraryTab { HOME, FAVORITES, BIN }
+enum class LibraryTab { HOME, FAVORITES, RECENT, BIN }
 
 data class LibraryUiState(
     val notebooks: List<NotebookEntity> = emptyList(),

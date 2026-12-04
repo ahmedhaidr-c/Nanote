@@ -127,6 +127,46 @@ MIT
 
 ---
 
+## v1.4.0 — Professional Lasso Editing, Templates & Recent Tab
+
+### Lasso selection & editing (Notewise-style)
+- **Selection box with handles**: a blue frame around the selection with eight
+  resize handles (corners keep the aspect ratio, edges stretch one axis), a
+  rotation handle with live angle display and 15° snapping, and a centre pivot.
+- **Floating context bar** above the selection with type-aware actions:
+  duplicate, copy, cut, paste, delete, recolour, group / ungroup, bring to
+  front / send to back, copy text / translate / ask AI / share for text, and
+  **convert handwriting to text** (on-device recogniser; the recognised text is
+  editable and the original strokes are kept until you confirm).
+- **Lasso settings panel** (double-tap the lasso tool): partial vs. full-only
+  selection, freeform vs. rectangle lasso, replace / add / remove selection
+  modes, selectable object kinds (handwriting, highlighter, shapes, text,
+  images), snap-to-align with guide lines, and **circle-to-lasso** (draw a
+  closed loop with the pen and hold to select it).
+- **Groups** keep the elements editable (never flattened): moving, resizing and
+  rotating a group transforms every member; ungroup restores independence.
+- Every operation is one undo step: move, resize, rotate, delete, cut, paste,
+  duplicate, group, ungroup and reordering. The clipboard works across pages
+  and notebooks.
+
+### Highlighter
+- **Straight line**: enable it in the highlighter settings, highlight and hold
+  the pen still for a moment — the stroke snaps to a straight line.
+
+### Templates
+- New paper templates: **Cornell notes, checklist, weekly planner, music staff,
+  hexagonal grid** (plus blank / lined / grid / dots). The template is chosen
+  when creating a note from a gallery of real previews and can be changed later
+  from the page settings without losing any element.
+
+### Library
+- Compact three-column note grid with smaller covers.
+- **Recent** is now its own tab (between Favourites and Bin) with notes grouped
+  by Today / Yesterday / This week / This month / Older; the Home tab shows the
+  folders shelf and all notes.
+
+---
+
 ## v1.3.2 — Laser Pointer & Highlighter Rendering Fix
 
 ### Fixed

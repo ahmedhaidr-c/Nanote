@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import dagger.hilt.android.qualifiers.ApplicationContext
 import com.nanote.app.domain.PenPresetDto
+import com.nanote.app.domain.LassoSettings
 import com.nanote.app.domain.ShapeConfig
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -53,6 +54,10 @@ data class ToolSettings(
     val laserSize: Float = 6f,
     /** Seconds the laser trail stays visible after the pointer stops. */
     val laserDurationSec: Int = 3,
+    /** Highlighter: holding the pen still straightens the stroke (Notewise-style). */
+    val hlStraight: Boolean = false,
+    /** Lasso / selection preferences (selection mode, object types, snapping…). */
+    val lasso: LassoSettings = LassoSettings(),
     /** Bumped whenever the default toolbar gains a tool (one-time migration). */
     val toolbarVersion: Int = 0
 ) {

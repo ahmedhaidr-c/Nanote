@@ -47,6 +47,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.MoreVert
@@ -112,6 +113,7 @@ import java.util.Date
 
 private val TabHome = LibraryTab.HOME
 private val TabFavorites = LibraryTab.FAVORITES
+private val TabRecent = LibraryTab.RECENT
 private val TabBin = LibraryTab.BIN
 
 @Composable
@@ -160,6 +162,8 @@ fun LibraryScreen(
     fun switchTab(newTab: LibraryTab) {
         tab = newTab
         vm.setFilter(if (newTab == LibraryTab.FAVORITES) LibraryFilter.FAVORITES else LibraryFilter.ALL)
+        // Only the Home tab browses inside folders.
+        if (newTab != LibraryTab.HOME) vm.setFolder(null)
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -190,6 +194,13 @@ fun LibraryScreen(
                 onLongPress = { ctxSheetNb = it },
                 onToggleFavorite = { vm.setFavorite(it.id, !it.favorite) }
             )
+            TabRecent -> RecentContent(
+                state = state,
+                vm = vm,
+                onOpen = { onOpenNotebook(it.id) },
+                onLongPress = { ctxSheetNb = it },
+                onToggleFavorite = { vm.setFavorite(it.id, !it.favorite) }
+            )
             else -> BinContent(
                 state = state,
                 onRestore = { vm.restoreNotebook(it.id) },
@@ -206,6 +217,7 @@ fun LibraryScreen(
             ) {
                 NavItem(Icons.Rounded.Home, stringResource(R.string.nav_home), tab == TabHome) { switchTab(TabHome) }
                 NavItem(Icons.Rounded.Star, stringResource(R.string.nav_favorites), tab == TabFavorites) { switchTab(TabFavorites) }
+                NavItem(Icons.Rounded.History, stringResource(R.string.nav_recent), tab == TabRecent) { switchTab(TabRecent) }
                 NavItem(Icons.Rounded.DeleteOutline, stringResource(R.string.nav_bin), tab == TabBin) { switchTab(TabBin) }
                 NavItem(Icons.Rounded.Settings, stringResource(R.string.settings), false, onOpenSettings)
             }
@@ -219,6 +231,7 @@ fun LibraryScreen(
             ) {
                 RailItem(Icons.Rounded.Home, stringResource(R.string.nav_home), tab == TabHome) { switchTab(TabHome) }
                 RailItem(Icons.Rounded.Star, stringResource(R.string.nav_favorites), tab == TabFavorites) { switchTab(TabFavorites) }
+                RailItem(Icons.Rounded.History, stringResource(R.string.nav_recent), tab == TabRecent) { switchTab(TabRecent) }
                 RailItem(Icons.Rounded.DeleteOutline, stringResource(R.string.nav_bin), tab == TabBin) { switchTab(TabBin) }
                 RailItem(Icons.Rounded.Settings, stringResource(R.string.settings), false, onOpenSettings)
             }
@@ -644,7 +657,8 @@ private fun HomeContent(
     var sortMenuOpen by remember { mutableStateOf(false) }
     val today = remember { DateFormat.getDateInstance(DateFormat.FULL).format(Date()) }
     val searching = searchOpen && state.query.isNotBlank()
-    val gridColumns = 2
+    // Compact cards: three columns on phones, four on tablets.
+    val gridColumns = 3
 
     AppHeader(
         title = currentFolder?.name ?: stringResource(R.string.app_name),
@@ -715,7 +729,7 @@ private fun HomeContent(
                     SectionTitle(
                         if (searching) stringResource(R.string.search_results)
                         else if (currentFolder != null) stringResource(R.string.notes_in_folder)
-                        else stringResource(R.string.recent),
+                        else stringResource(R.string.all_notes),
                         if (searching) Icons.Rounded.Search else Icons.AutoMirrored.Rounded.MenuBook
                     )
                     Spacer(Modifier.weight(1f))
@@ -902,6 +916,90 @@ private fun NotesGridRow(
             )
         }
         repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Recent (dedicated tab, grouped by day)
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun RecentContent(
+    state: LibraryUiState,
+    vm: LibraryViewModel,
+    onOpen: (NotebookEntity) -> Unit,
+    onLongPress: (NotebookEntity) -> Unit,
+    onToggleFavorite: (NotebookEntity) -> Unit
+) {
+    val now = remember { System.currentTimeMillis() }
+    val day = 24L * 60L * 60L * 1000L
+    val groups = listOf(
+        stringResource(R.string.today) to now - day,
+        stringResource(R.string.yesterday) to now - 2 * day,
+        stringResource(R.string.this_week) to now - 7 * day,
+        stringResource(R.string.this_month) to now - 31 * day
+    )
+    val sorted = state.notebooks.sortedByDescending { it.updatedAt }
+    AppHeader(
+        title = stringResource(R.string.nav_recent),
+        subtitle = stringResource(R.string.files_count, sorted.size),
+        query = state.query,
+        onQueryChange = vm::setQuery,
+        searching = false,
+        onSearchToggle = { },
+        showSearch = false,
+        onBackFromFolder = null
+    ) {
+        val olderLabel = stringResource(R.string.older)
+        if (sorted.isEmpty()) {
+            EmptyState(
+                icon = Icons.Rounded.History,
+                title = stringResource(R.string.no_notes_yet),
+                subtitle = stringResource(R.string.no_notes_desc)
+            )
+        } else {
+            LazyColumn(
+                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 120.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                var remaining = sorted
+                val sections = ArrayList<Pair<String, List<NotebookEntity>>>()
+                groups.forEach { (label, since) ->
+                    val inGroup = remaining.filter { it.updatedAt > since }
+                    if (inGroup.isNotEmpty()) {
+                        remaining = remaining.filter { it.updatedAt <= since }
+                        sections += label to inGroup
+                    }
+                }
+                if (remaining.isNotEmpty()) sections += olderLabel to remaining
+                sections.forEach { (label, list) ->
+                    item(key = "recent-$label") {
+                        Text(
+                            label,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(top = 6.dp)
+                        )
+                    }
+                    items(list.size, key = { list[it].id }) { i ->
+                        val nb = list[i]
+                        val thumb by produceState<Bitmap?>(
+                            initialValue = vm.thumbs.cached(nb),
+                            key1 = nb.id,
+                            key2 = nb.updatedAt
+                        ) { value = vm.thumbs.thumbnail(nb) }
+                        NotebookListRow(
+                            notebook = nb,
+                            thumb = thumb,
+                            onClick = { onOpen(nb) },
+                            onLongClick = { onLongPress(nb) },
+                            onToggleFavorite = { onToggleFavorite(nb) }
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

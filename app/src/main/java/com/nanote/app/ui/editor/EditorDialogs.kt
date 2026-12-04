@@ -47,9 +47,10 @@ import com.nanote.app.util.InkPalette
 fun TextElementDialog(
     initial: TextDto?,
     onDismiss: () -> Unit,
-    onSave: (text: String, color: Long, size: Float) -> Unit
+    onSave: (text: String, color: Long, size: Float) -> Unit,
+    prefill: String = ""
 ) {
-    var text by remember { mutableStateOf(initial?.text ?: "") }
+    var text by remember { mutableStateOf(initial?.text ?: prefill) }
     var color by remember { mutableStateOf(initial?.color ?: InkPalette.penColors[0]) }
     var size by remember { mutableStateOf(initial?.size ?: 14f) }
 
@@ -145,27 +146,19 @@ fun TemplateDialog(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.verticalScroll(rememberScrollState())
             ) {
-                listOf(
-                    PageTemplate.BLANK to R.string.template_blank,
-                    PageTemplate.LINED to R.string.template_lined,
-                    PageTemplate.GRID to R.string.template_grid,
-                    PageTemplate.DOTS to R.string.template_dots
-                ).forEach { (tpl, label) ->
-                    Surface(
-                        shape = MaterialTheme.shapes.medium,
-                        color = if (current == tpl.name) {
-                            MaterialTheme.colorScheme.primaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.surfaceVariant
-                        },
-                        onClick = { onSelect(tpl.name) },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            stringResource(label),
-                            style = MaterialTheme.typography.titleMedium,
-                            modifier = Modifier.padding(16.dp)
-                        )
+                // Template gallery: real miniatures of every paper template.
+                com.nanote.app.ui.components.ALL_TEMPLATES.chunked(3).forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        row.forEach { tpl ->
+                            com.nanote.app.ui.components.TemplatePreview(
+                                template = tpl,
+                                selected = current == tpl.name,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable { onSelect(tpl.name) }
+                            )
+                        }
+                        repeat(3 - row.size) { androidx.compose.foundation.layout.Spacer(Modifier.weight(1f)) }
                     }
                 }
 

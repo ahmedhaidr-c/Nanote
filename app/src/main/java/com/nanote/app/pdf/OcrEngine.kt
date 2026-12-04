@@ -89,4 +89,16 @@ class OcrEngine @Inject constructor(
         }
         out
     }
+
+    /**
+     * Plain text of everything recognized on [bitmap] (used by "convert
+     * handwriting to text"). Returns null when the engine is unavailable or
+     * fails. The recognizer is a printed-text model, so neat handwriting is
+     * recognised best; the result is always shown for user review first.
+     */
+    suspend fun recognizeText(bitmap: Bitmap): String? = withContext(Dispatchers.Default) {
+        runCatching {
+            Tasks.await(client.process(InputImage.fromBitmap(bitmap, 0))).text
+        }.getOrNull()?.takeIf { it.isNotBlank() }
+    }
 }

@@ -9,8 +9,20 @@ enum class Tool {
     TEXT_SELECT
 }
 
-/** Paper templates for note pages. */
-enum class PageTemplate { BLANK, LINED, GRID, DOTS }
+/** Paper templates for note pages (persisted by name). */
+enum class PageTemplate {
+    BLANK, LINED, GRID, DOTS,
+    /** Cornell notes: title band, cue column, note area and summary band. */
+    CORNELL,
+    /** Checklist with tick boxes. */
+    CHECKLIST,
+    /** Weekly planner with a day column and seven rows. */
+    WEEKLY,
+    /** Music staff (groups of five lines). */
+    STAFF,
+    /** Hexagonal grid. */
+    HEX
+}
 
 /** Kind of notebook: plain notes or an imported PDF. */
 enum class NotebookKind { NOTE, PDF }
@@ -83,6 +95,45 @@ data class PenConfig(
         copy(color = color, size = size)
 }
 
+/**
+ * Lasso / selection preferences (persisted).
+ *  - [fullOnly]: select only elements completely inside the lasso (otherwise
+ *    any touched element is selected);
+ *  - [rectangle]: rectangular lasso instead of a free-form path;
+ *  - [mode]: REPLACE | ADD | SUBTRACT — how a new lasso combines with the
+ *    current selection;
+ *  - [types]: element kinds that may be selected (PEN, HIGHLIGHTER, SHAPE, TEXT, IMAGE);
+ *  - [snapToAlign]: snap the moving selection to other elements and show guides;
+ *  - [circleToLasso]: drawing a closed loop with the pen and holding converts it
+ *    into a lasso selection.
+ */
+@Serializable
+data class LassoSettings(
+    val fullOnly: Boolean = false,
+    val rectangle: Boolean = false,
+    val mode: String = MODE_REPLACE,
+    val types: Set<String> = DEFAULT_TYPES,
+    val snapToAlign: Boolean = true,
+    val circleToLasso: Boolean = false
+) {
+    val addMode: Boolean get() = mode == MODE_ADD
+    val subtractMode: Boolean get() = mode == MODE_SUBTRACT
+
+    fun accepts(kind: String): Boolean = kind in types
+
+    companion object {
+        const val MODE_REPLACE = "REPLACE"
+        const val MODE_ADD = "ADD"
+        const val MODE_SUBTRACT = "SUBTRACT"
+        val DEFAULT_TYPES = setOf(KIND_PEN, KIND_HIGHLIGHTER, KIND_SHAPE, KIND_TEXT, KIND_IMAGE)
+        const val KIND_PEN = "PEN"
+        const val KIND_HIGHLIGHTER = "HIGHLIGHTER"
+        const val KIND_SHAPE = "SHAPE"
+        const val KIND_TEXT = "TEXT"
+        const val KIND_IMAGE = "IMAGE"
+    }
+}
+
 /** Saved pen preset (name + full pen configuration). */
 @Serializable
 data class PenPresetDto(
@@ -122,9 +173,19 @@ data class StrokeDto(
     val alpha: Int = 255, // stored opacity (highlighter defaults to 100 for legacy data)
     val points: List<InkPoint> = emptyList(),
     /** Strokes that belong to the same shape share a group id ("" = standalone). */
-    val groupId: String = ""
+    val groupId: String = "",
+    /** User group created with the lasso "Group" action ("" = not grouped). */
+    val bundle: String = ""
 ) {
     val isShapeFill: Boolean get() = tool == InkTool.SHAPE_FILL
+
+    /** Lasso kind of the stroke (see [LassoSettings.types]). */
+    val kind: String
+        get() = when (tool) {
+            InkTool.HIGHLIGHTER -> LassoSettings.KIND_HIGHLIGHTER
+            InkTool.SHAPE, InkTool.SHAPE_FILL -> LassoSettings.KIND_SHAPE
+            else -> LassoSettings.KIND_PEN
+        }
 }
 
 @Serializable
@@ -135,7 +196,11 @@ data class TextDto(
     val text: String,
     val color: Long,
     val size: Float,
-    val width: Float
+    val width: Float,
+    /** Clockwise rotation in degrees around the box centre. */
+    val rotation: Float = 0f,
+    /** User group created with the lasso "Group" action ("" = not grouped). */
+    val bundle: String = ""
 )
 
 @Serializable
@@ -145,7 +210,11 @@ data class ImageDto(
     val y: Float,
     val w: Float,
     val h: Float,
-    val path: String
+    val path: String,
+    /** Clockwise rotation in degrees around the image centre. */
+    val rotation: Float = 0f,
+    /** User group created with the lasso "Group" action ("" = not grouped). */
+    val bundle: String = ""
 )
 
 @Serializable

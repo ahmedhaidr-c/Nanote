@@ -1,4 +1,4 @@
-@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, androidx.compose.foundation.ExperimentalFoundationApi::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 
 package com.nanote.app.ui.editor
 
@@ -18,6 +18,7 @@ import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -47,6 +48,7 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Draw
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FitScreen
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Flare
 import androidx.compose.material.icons.rounded.Gesture
 import androidx.compose.material.icons.rounded.Highlight
@@ -75,6 +77,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
@@ -112,6 +115,7 @@ import com.nanote.app.R
 import com.nanote.app.data.ShapePresetDto
 import com.nanote.app.data.ToolSettings
 import com.nanote.app.domain.EraserMode
+import com.nanote.app.domain.LassoSettings
 import com.nanote.app.domain.InkPoint
 import com.nanote.app.domain.PenConfig
 import com.nanote.app.domain.PenPresetDto
@@ -203,6 +207,8 @@ fun FloatingToolbar(
     onDeletePreset: (String) -> Unit,
     onToolbarOrderChange: (List<String>) -> Unit,
     onLaserDurationChange: (Int) -> Unit = {},
+    onLassoSettingsChange: (LassoSettings) -> Unit = {},
+    onHighlighterStraight: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     // Which tool's settings panel is open (null = collapsed).
@@ -215,12 +221,6 @@ fun FloatingToolbar(
     fun selectTool(t: Tool) {
         panelTool = null
         onSelectTool(t)
-    }
-
-    // Does the lasso selection contain text elements (enables text actions)?
-    val selectionHasText = remember(state.selection, state.contents, state.selectedPageId) {
-        val pid = state.selectedPageId
-        pid != null && (state.contents[pid]?.texts?.any { it.id in state.selection } ?: false)
     }
 
     // ---- Collapsed mini dock ----
@@ -265,114 +265,6 @@ fun FloatingToolbar(
         verticalArrangement = Arrangement.spacedBy(10.dp),
         modifier = modifier
     ) {
-        // Selection bar (only while lasso selection is active)
-        AnimatedVisibility(
-            visible = state.selection.isNotEmpty(),
-            enter = fadeIn() + slideInVertically { it / 2 },
-            exit = fadeOut() + slideOutVertically { it / 2 }
-        ) {
-            Surface(
-                color = MaterialTheme.colorScheme.primaryContainer,
-                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                shape = RoundedCornerShape(20.dp),
-                shadowElevation = 6.dp
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    modifier = Modifier.padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
-                ) {
-                    Text(
-                        text = stringResource(R.string.selection_n, state.selection.size),
-                        style = MaterialTheme.typography.labelLarge,
-                        modifier = Modifier.padding(end = 2.dp)
-                    )
-                    ToolbarIconButton(
-                        icon = Icons.Rounded.ContentCopy,
-                        contentDesc = stringResource(R.string.duplicate_selection),
-                        onClick = onDuplicateSelection
-                    )
-                    Box {
-                        ToolbarIconButton(
-                            icon = Icons.Rounded.Palette,
-                            contentDesc = stringResource(R.string.change_color),
-                            onClick = { colorMenuOpen = true }
-                        )
-                        DropdownMenu(
-                            expanded = colorMenuOpen,
-                            onDismissRequest = { colorMenuOpen = false }
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .padding(10.dp)
-                                    .width(196.dp)
-                            ) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    InkPalette.penColors.take(5).forEach { c ->
-                                        ColorSwatch(
-                                            color = c,
-                                            selected = false,
-                                            onClick = {
-                                                colorMenuOpen = false
-                                                onRecolorSelection(c)
-                                            }
-                                        )
-                                    }
-                                }
-                                Spacer(Modifier.height(8.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    InkPalette.penColors.drop(5).forEach { c ->
-                                        ColorSwatch(
-                                            color = c,
-                                            selected = false,
-                                            onClick = {
-                                                colorMenuOpen = false
-                                                onRecolorSelection(c)
-                                            }
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if (selectionHasText) {
-                        ToolbarIconButton(
-                            icon = Icons.Rounded.ContentCopy,
-                            contentDesc = stringResource(R.string.copy),
-                            onClick = onSelectionTextCopy
-                        )
-                        ToolbarIconButton(
-                            icon = Icons.Rounded.Translate,
-                            contentDesc = stringResource(R.string.translate),
-                            onClick = onSelectionTextTranslate
-                        )
-                        if (onSelectionTextAsk != null) {
-                            ToolbarIconButton(
-                                icon = Icons.Rounded.AutoAwesome,
-                                contentDesc = stringResource(R.string.ask_ai),
-                                onClick = onSelectionTextAsk
-                            )
-                        }
-                        ToolbarIconButton(
-                            icon = Icons.Rounded.Share,
-                            contentDesc = stringResource(R.string.share),
-                            onClick = onSelectionTextShare
-                        )
-                    }
-                    ToolbarIconButton(
-                        icon = Icons.Rounded.Delete,
-                        contentDesc = stringResource(R.string.delete_selection),
-                        onClick = onDeleteSelection
-                    )
-                    ToolbarIconButton(
-                        icon = Icons.Rounded.Close,
-                        contentDesc = stringResource(R.string.deselect),
-                        onClick = onClearSelection
-                    )
-                }
-            }
-        }
-
         // ---- Floating settings panels ----
         AnimatedVisibility(
             visible = panelTool != null,
@@ -398,10 +290,17 @@ fun FloatingToolbar(
                     val cfg = state.penConfigs[Tool.HIGHLIGHTER] ?: PenConfig(0xFFFFE066, 16f)
                     HighlighterSettingsPanel(
                         config = cfg,
+                        straight = state.hlStraight,
                         onChange = { onConfigChange(Tool.HIGHLIGHTER, it) },
+                        onStraightChange = onHighlighterStraight,
                         onClose = { panelTool = null }
                     )
                 }
+                DockTools.LASSO -> LassoSettingsPanel(
+                    settings = state.lassoSettings,
+                    onChange = onLassoSettingsChange,
+                    onClose = { panelTool = null }
+                )
                 DockTools.LASER -> {
                     val cfg = state.penConfigs[Tool.LASER] ?: PenConfig(0xFFFF453A, 6f)
                     LaserSettingsPanel(
@@ -506,12 +405,19 @@ fun FloatingToolbar(
                                 onTogglePanel = { panelTool = if (panelTool == DockTools.ERASER) null else DockTools.ERASER }
                             )
                         }
-                        DockTools.LASSO -> ToolbarToolButton(
-                            icon = Icons.Rounded.Gesture,
-                            contentDesc = stringResource(R.string.lasso),
-                            selected = currentTool == Tool.LASSO,
-                            onClick = { selectTool(Tool.LASSO) }
-                        )
+                        DockTools.LASSO -> {
+                            val selected = currentTool == Tool.LASSO
+                            ToolbarToolButton(
+                                icon = Icons.Rounded.Gesture,
+                                contentDesc = stringResource(R.string.lasso),
+                                selected = selected,
+                                onClick = { selectTool(Tool.LASSO) },
+                                onOpenSettings = { panelTool = DockTools.LASSO },
+                                selectedNow = selected,
+                                panelOpen = panelTool == DockTools.LASSO,
+                                onTogglePanel = { panelTool = if (panelTool == DockTools.LASSO) null else DockTools.LASSO }
+                            )
+                        }
                         DockTools.TEXT -> ToolbarToolButton(
                             icon = Icons.Rounded.TextFields,
                             contentDesc = stringResource(R.string.text_tool),
@@ -1036,7 +942,9 @@ private fun PenSettingsPanel(
 private fun HighlighterSettingsPanel(
     config: PenConfig,
     onChange: (PenConfig) -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    straight: Boolean = false,
+    onStraightChange: (Boolean) -> Unit = {}
 ) {
     var colorPickerOpen by remember { mutableStateOf(false) }
     PanelSurface {
@@ -1103,6 +1011,23 @@ private fun HighlighterSettingsPanel(
                     color = MaterialTheme.colorScheme.primary
                 )
             }
+
+            // Notewise-style straight marker: hold the pen still to straighten.
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(stringResource(R.string.hl_straight), style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        stringResource(R.string.hl_straight_hint),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(checked = straight, onCheckedChange = onStraightChange)
+            }
         }
     }
     if (colorPickerOpen) {
@@ -1114,6 +1039,106 @@ private fun HighlighterSettingsPanel(
                 onChange(config.copy(color = it))
             }
         )
+    }
+}
+
+/** Lasso / selection preferences: selection mode, lasso shape, object types, snapping. */
+@Composable
+private fun LassoSettingsPanel(
+    settings: LassoSettings,
+    onChange: (LassoSettings) -> Unit,
+    onClose: () -> Unit
+) {
+    PanelSurface {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+                .verticalScroll(rememberScrollState())
+        ) {
+            PanelHeader(title = stringResource(R.string.lasso), onClose = onClose)
+
+            Text(stringResource(R.string.lasso_select_mode), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                WidthChip(
+                    label = stringResource(R.string.lasso_mode_replace),
+                    selected = !settings.addMode && !settings.subtractMode,
+                    onClick = { onChange(settings.copy(mode = LassoSettings.MODE_REPLACE)) }
+                )
+                WidthChip(
+                    label = stringResource(R.string.lasso_mode_add),
+                    selected = settings.addMode,
+                    onClick = { onChange(settings.copy(mode = LassoSettings.MODE_ADD)) }
+                )
+                WidthChip(
+                    label = stringResource(R.string.lasso_mode_subtract),
+                    selected = settings.subtractMode,
+                    onClick = { onChange(settings.copy(mode = LassoSettings.MODE_SUBTRACT)) }
+                )
+            }
+
+            Text(stringResource(R.string.lasso_selection_mode), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                WidthChip(
+                    label = stringResource(R.string.lasso_partial),
+                    selected = !settings.fullOnly,
+                    onClick = { onChange(settings.copy(fullOnly = false)) }
+                )
+                WidthChip(
+                    label = stringResource(R.string.lasso_full_only),
+                    selected = settings.fullOnly,
+                    onClick = { onChange(settings.copy(fullOnly = true)) }
+                )
+                WidthChip(
+                    label = stringResource(if (settings.rectangle) R.string.lasso_rectangle else R.string.lasso_freeform),
+                    selected = settings.rectangle,
+                    onClick = { onChange(settings.copy(rectangle = !settings.rectangle)) }
+                )
+            }
+
+            Text(stringResource(R.string.lasso_object_types), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(
+                    LassoSettings.KIND_PEN to R.string.lasso_kind_pen,
+                    LassoSettings.KIND_HIGHLIGHTER to R.string.highlighter,
+                    LassoSettings.KIND_SHAPE to R.string.shapes,
+                    LassoSettings.KIND_TEXT to R.string.text_tool,
+                    LassoSettings.KIND_IMAGE to R.string.insert_image
+                ).forEach { (kind, label) ->
+                    val on = kind in settings.types
+                    FilterChip(
+                        selected = on,
+                        onClick = {
+                            val next = if (on) settings.types - kind else settings.types + kind
+                            onChange(settings.copy(types = next))
+                        },
+                        label = { Text(stringResource(label)) }
+                    )
+                }
+            }
+
+            LassoSwitch(stringResource(R.string.lasso_snap_align), stringResource(R.string.lasso_snap_hint), settings.snapToAlign) {
+                onChange(settings.copy(snapToAlign = it))
+            }
+            LassoSwitch(stringResource(R.string.lasso_circle), stringResource(R.string.lasso_circle_hint), settings.circleToLasso) {
+                onChange(settings.copy(circleToLasso = it))
+            }
+        }
+    }
+}
+
+@Composable
+private fun LassoSwitch(title: String, hint: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.labelLarge)
+            Text(hint, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(checked = checked, onCheckedChange = onChange)
     }
 }
 

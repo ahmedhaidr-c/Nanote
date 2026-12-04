@@ -114,7 +114,7 @@ fun NotebookGridCard(
     Card(
         modifier = modifier
             .fillMaxWidth()
-            .aspectRatio(0.78f)
+            .aspectRatio(0.9f)
             .combinedClickable(onClick = onClick, onLongClick = onLongClick),
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -132,22 +132,22 @@ fun NotebookGridCard(
                         bitmap = thumb.asImageBitmap(),
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxWidth().aspectRatio(0.78f)
+                        modifier = Modifier.fillMaxWidth().aspectRatio(0.9f)
                     )
                 } else {
-                    CoverFallback(notebook, Modifier.fillMaxWidth().aspectRatio(0.78f))
+                    CoverFallback(notebook, Modifier.fillMaxWidth().aspectRatio(0.9f))
                 }
                 if (notebook.kind == "PDF") {
                     Surface2(
                         modifier = Modifier
                             .align(Alignment.TopStart)
-                            .padding(8.dp)
+                            .padding(6.dp)
                     ) {
                         Text(
                             stringResource(R.string.note_type_pdf),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                         )
                     }
                 }
@@ -169,11 +169,11 @@ fun NotebookGridCard(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
             ) {
                 Text(
                     text = notebook.title,
-                    style = MaterialTheme.typography.titleSmall,
+                    style = MaterialTheme.typography.bodyMedium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
