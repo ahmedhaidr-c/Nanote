@@ -19,7 +19,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FileCopy
-import androidx.compose.material.icons.rounded.MenuBook
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
@@ -313,7 +313,7 @@ fun NotebookContextSheet(
             androidx.compose.material3.HorizontalDivider(
                 modifier = Modifier.padding(vertical = 12.dp)
             )
-            SheetAction(Icons.Rounded.MenuBook, stringResource(R.string.open), onOpen)
+            SheetAction(Icons.AutoMirrored.Rounded.MenuBook, stringResource(R.string.open), onOpen)
             SheetAction(Icons.Rounded.Edit, stringResource(R.string.rename), onRename)
             SheetAction(Icons.Rounded.FileCopy, stringResource(R.string.duplicate), onDuplicate)
             SheetAction(Icons.Rounded.DriveFileMove, stringResource(R.string.move_to_folder), onMove)

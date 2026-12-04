@@ -497,24 +497,23 @@ class EditorViewModel @Inject constructor(
             color = config.color,
             size = config.size,
             alpha = if (isHighlighter) (config.opacity * 255).toInt().coerceIn(20, 250) else 255,
-            points = ArrayList<InkPoint>(256).apply { add(point) }
+            points = listOf(point)
         )
     }
 
     fun strokeMove(point: InkPoint) {
         val cur = liveStroke.value ?: return
-        val pts = cur.points
-        val last = pts.lastOrNull()
+        val last = cur.points.lastOrNull()
         if (last != null) {
             val dx = point.x - last.x
             val dy = point.y - last.y
             if (dx * dx + dy * dy < 0.04f) return
         }
-        // Append in place (the live stroke owns a private mutable list): O(1) per
-        // pointer event instead of copying the whole stroke, so very long
-        // strokes never cause GC churn or dropped frames.
-        (pts as? MutableList<InkPoint>)?.add(point)
-        liveStroke.value = cur
+        // A fresh immutable instance per point: StateFlow is a value holder and
+        // only emits on structural inequality, so mutating a shared list would
+        // silently stop live drawing. The copy is a flat list of immutable
+        // points and stays cheap for real stroke lengths.
+        liveStroke.value = cur.copy(points = cur.points + point)
     }
 
     fun strokeEnd() {

@@ -17,7 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.MenuBook
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
@@ -58,7 +58,7 @@ private fun CoverFallback(nb: NotebookEntity, modifier: Modifier = Modifier) {
             )
         )
     ) {
-        val glyph: ImageVector = if (nb.kind == "PDF") Icons.Rounded.PictureAsPdf else Icons.Rounded.MenuBook
+        val glyph: ImageVector = if (nb.kind == "PDF") Icons.Rounded.PictureAsPdf else Icons.AutoMirrored.Rounded.MenuBook
         Icon(
             imageVector = glyph,
             contentDescription = null,
@@ -214,7 +214,7 @@ fun NotebookListRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Icon(
-                        if (notebook.kind == "PDF") Icons.Rounded.PictureAsPdf else Icons.Rounded.MenuBook,
+                        if (notebook.kind == "PDF") Icons.Rounded.PictureAsPdf else Icons.AutoMirrored.Rounded.MenuBook,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(13.dp)

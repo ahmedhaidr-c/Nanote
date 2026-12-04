@@ -139,10 +139,15 @@ fun NoteCanvas(
 ) {
     val st = rememberUpdatedState(state)
     val cb = rememberUpdatedState(callbacks)
+    // pointerInput(Unit) captures values once - keep these updated manually.
+    val selActive = rememberUpdatedState(textSelectionActive)
     val layout = remember(state.pages) { PageLayoutInfo(state.pages) }
     val layoutState = rememberUpdatedState(layout)
 
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
+    // Last pointer type that went down (set by the main gesture handler) - the
+    // tap layer consults it so only FINGERS long-press to select text.
+    var lastPointerType by remember { mutableStateOf(PointerType.Touch) }
     var liveStrokePageId by remember { mutableStateOf<String?>(null) }
     var liveShapePageId by remember { mutableStateOf<String?>(null) }
     var liveShape by remember { mutableStateOf<QuadRect?>(null) }
@@ -228,6 +233,7 @@ fun NoteCanvas(
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val s = st.value
+                    lastPointerType = down.type
                     val isStylus = down.type == PointerType.Stylus
                     val isPenEraser = down.type == PointerType.Eraser
                     val isMouse = down.type == PointerType.Mouse
@@ -392,6 +398,12 @@ fun NoteCanvas(
                         if (mode == MODE_PAN || mode == MODE_ZOOM) {
                             if (pressed.size == 1) {
                                 val c = pressed[0]
+                                // The selection handles consume their drags -
+                                // never pan the canvas underneath them.
+                                if (c.isConsumed) {
+                                    lastPos = c.position
+                                    continue
+                                }
                                 zoom.panBy(c.position - c.previousPosition)
                                 lastPos = c.position
                             } else if (pressed.size >= 2) {
@@ -431,8 +443,11 @@ fun NoteCanvas(
                                     )
                                 }
                             } else if (
-                                !isStylus && !farMoved && textSelectionActive &&
-                                st.value.tool in FINGER_TEXT_SELECT_TOOLS
+                                !isStylus && !farMoved && selActive.value &&
+                                st.value.tool in FINGER_TEXT_SELECT_TOOLS &&
+                                // A quick tap dismisses the selection; releasing
+                                // a long-press keeps it (it just created it).
+                                (upTime - down.uptimeMillis) < 400
                             ) {
                                 // A plain finger tap while text is selected just
                                 // dismisses the selection (no dot is drawn).
@@ -462,6 +477,15 @@ fun NoteCanvas(
                                     }
                                 } else if (s2.tool == Tool.LASSO) {
                                     cb.value.onLassoTap()
+                                } else if (
+                                    s2.tool != Tool.TEXT_SELECT &&
+                                    s2.tool in FINGER_TEXT_SELECT_TOOLS &&
+                                    !isStylus && !isPenEraser &&
+                                    selActive.value
+                                ) {
+                                    // Plain finger tap with a selection active:
+                                    // dismiss it (works with stylus-only too).
+                                    cb.value.onDismissTextSelection()
                                 }
                             }
                         }
@@ -488,6 +512,9 @@ fun NoteCanvas(
                         }
                     },
                     onLongPress = { pos ->
+                        // Only a finger long-press selects text. A stylus held
+                        // still must keep drawing its dot instead.
+                        if (lastPointerType != PointerType.Touch) return@detectTapGestures
                         val tool = toolState.value
                         if (tool !in FINGER_TEXT_SELECT_TOOLS) return@detectTapGestures
                         val cp = zoom.screenToContent(pos)

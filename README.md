@@ -127,6 +127,31 @@ MIT
 
 ---
 
+## v1.3.1 — Stability & RTL Release
+
+A full engineering audit of v1.3.0 found and fixed a set of real interaction
+bugs (found by code review + static analysis — no feature changes):
+
+- **Critical**: live ink stopped updating while drawing (the O(1) stroke
+  optimisation broke `StateFlow` change detection — mutable shared lists are
+  structurally equal to themselves). Reverted to immutable per-point copies.
+- **Critical**: lifting the finger right after a long-press text selection
+  instantly dismissed the very selection it had just created. Quick taps
+  dismiss, long-press releases keep the selection.
+- Dragging text-selection handles no longer pans the canvas at the same time
+  (gesture-consumption conflict).
+- Long-press text selection now reacts to **fingers only** — a stylus held
+  still keeps drawing its dot (Notewise behaviour).
+- Favourites list mode used full-width grid cards — now real list rows.
+- Arabic/RTL PDF word boxes are normalised (x0 ≤ x1) so selection bands and
+  hit-testing work on right-to-left text.
+- Cylinder fill silhouette follows a true elliptical cap (no chord cuts).
+- Book icons auto-mirror in RTL locales.
+- Compose `Modifier`/`produceState` lint findings reviewed (false positives,
+  documented); no functional changes.
+
+---
+
 ## v1.3.0 — Shapes, Bin & Crisp PDF
 
 ### Toolbar (Notewise-style)

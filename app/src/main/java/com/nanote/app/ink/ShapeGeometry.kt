@@ -133,13 +133,13 @@ object ShapeGeometry {
                 val ryE = min(h * 0.12f, rx)
                 val top = ellipse(cx, t + ryE, rx, ryE)
                 val bottomFront = ellipse(cx, b - ryE, rx, ryE, 36, 0f, PI_F)
-                // silhouette for fill: top ellipse + sides + front bottom arc
+                // Fill silhouette: proper elliptical top cap (left -> top ->
+                // right), right side and the front bottom arc; close() adds the
+                // left side, so no straight chords cut the ellipse.
                 val sil = ArrayList<InkPoint>()
-                sil.add(InkPoint(l, t + ryE, 0.8f, 0))
-                sil.add(InkPoint(l, b - ryE, 0.8f, 0))
+                sil.addAll(ellipse(cx, t + ryE, rx, ryE, 36, PI_F, PI_F))
+                sil.add(InkPoint(r, b - ryE, 0.8f, 0))
                 sil.addAll(bottomFront)
-                sil.add(InkPoint(r, t + ryE, 0.8f, 0))
-                sil.addAll(ellipse(cx, t + ryE, rx, ryE, 36, -PI_F / 2f, PI_F))
                 Parts(
                     listOf(
                         top,

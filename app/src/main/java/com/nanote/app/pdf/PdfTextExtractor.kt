@@ -99,7 +99,6 @@ class PdfTextExtractor @Inject constructor(
                     var startX = -1f
                     var endX = 0f
                     var fontSize = 0f
-                    var baselineY = 0f
                     var topY = Float.MAX_VALUE
                     var bottomY = -Float.MAX_VALUE
                     fun flush() {
@@ -108,12 +107,17 @@ class PdfTextExtractor @Inject constructor(
                             // Small horizontal padding so the band visually
                             // covers the glyphs (advance widths exclude side bearings).
                             val pad = 0.8f
+                            // RTL glyphs (Arabic) are emitted right-to-left, so
+                            // the first glyph can be to the RIGHT of the last
+                            // one - normalise so x0 is always the left edge.
+                            val left = minOf(startX, endX) - pad
+                            val right = maxOf(startX, endX) + pad
                             out.add(
                                 WordBox(
                                     text = word,
-                                    x0 = startX - pad,
+                                    x0 = left,
                                     y0 = topY,
-                                    x1 = endX + pad,
+                                    x1 = right,
                                     y1 = bottomY,
                                     lineTop = topY,
                                     lineBottom = bottomY,
@@ -137,7 +141,6 @@ class PdfTextExtractor @Inject constructor(
                                     startX = tp.xDirAdj
                                     fontSize = tp.fontSizeInPt
                                 }
-                                baselineY = tp.yDirAdj
                                 val desc = runCatching { tp.font?.fontDescriptor }.getOrNull()
                                 val (t, b) = glyphExtents(
                                     tp.yDirAdj, tp.fontSizeInPt,

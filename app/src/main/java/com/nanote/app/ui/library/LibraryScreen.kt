@@ -32,7 +32,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items as lazyListItems
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -48,7 +48,7 @@ import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.MenuBook
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.RestoreFromTrash
@@ -437,7 +437,7 @@ private fun CreateFab(
             modifier = Modifier.absolutePadding(right = 4.dp)
         ) {
             CreateMenuItem(
-                icon = Icons.Rounded.MenuBook,
+                icon = Icons.AutoMirrored.Rounded.MenuBook,
                 tint = MaterialTheme.colorScheme.primary,
                 title = stringResource(R.string.create_new_note),
                 subtitle = stringResource(
@@ -716,7 +716,7 @@ private fun HomeContent(
                         if (searching) stringResource(R.string.search_results)
                         else if (currentFolder != null) stringResource(R.string.notes_in_folder)
                         else stringResource(R.string.recent),
-                        if (searching) Icons.Rounded.Search else Icons.Rounded.MenuBook
+                        if (searching) Icons.Rounded.Search else Icons.AutoMirrored.Rounded.MenuBook
                     )
                     Spacer(Modifier.weight(1f))
                     Text(
@@ -768,7 +768,7 @@ private fun HomeContent(
                 }
                 state.notebooks.isEmpty() -> item(key = "empty-home") {
                     EmptyState(
-                        icon = Icons.Rounded.MenuBook,
+                        icon = Icons.AutoMirrored.Rounded.MenuBook,
                         title = stringResource(R.string.no_notes_yet),
                         subtitle = stringResource(R.string.no_notes_desc),
                         actionLabel = stringResource(R.string.create_new_note),
@@ -963,14 +963,30 @@ private fun FavoritesContent(
                     subtitle = stringResource(R.string.no_favorites_desc)
                 )
             } else {
-                val cols = if (gridMode) 2 else 1
                 LazyColumn(
                     contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 24.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (gridMode) 12.dp else 10.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    lazyListItems(favorites.chunked(cols)) { row ->
-                        NotesGridRow(row, vm, cols, onOpen, onLongPress, onToggleFavorite)
+                    if (gridMode) {
+                        items(favorites.chunked(2)) { row ->
+                            NotesGridRow(row, vm, 2, onOpen, onLongPress, onToggleFavorite)
+                        }
+                    } else {
+                        items(favorites, key = { it.id }) { nb ->
+                            val thumb by produceState<Bitmap?>(
+                                initialValue = vm.thumbs.cached(nb.id),
+                                key1 = nb.id,
+                                key2 = nb.updatedAt
+                            ) { value = vm.thumbs.thumbnail(nb) }
+                            NotebookListRow(
+                                notebook = nb,
+                                thumb = thumb,
+                                onClick = { onOpen(nb) },
+                                onLongClick = { onLongPress(nb) },
+                                onToggleFavorite = { onToggleFavorite(nb) }
+                            )
+                        }
                     }
                 }
             }
@@ -1069,7 +1085,7 @@ private fun BinRow(
                     .background(MaterialTheme.colorScheme.surfaceVariant)
             ) {
                 Icon(
-                    if (nb.kind == "PDF") Icons.Rounded.PictureAsPdf else Icons.Rounded.MenuBook,
+                    if (nb.kind == "PDF") Icons.Rounded.PictureAsPdf else Icons.AutoMirrored.Rounded.MenuBook,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(20.dp)
