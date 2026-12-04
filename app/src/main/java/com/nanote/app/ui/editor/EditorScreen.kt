@@ -10,6 +10,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -41,6 +42,12 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.foundation.layout.offset
+import com.nanote.app.domain.Tool
+import kotlinx.coroutines.launch
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -71,6 +78,9 @@ fun EditorScreen(
     val ocrState by vm.ocrState.collectAsStateWithLifecycle()
     val ocrPrompt by vm.ocrPrompt.collectAsStateWithLifecycle()
     val saveState by vm.saveState.collectAsStateWithLifecycle()
+    val snapGuides by vm.snapGuides.collectAsStateWithLifecycle()
+    val transformAngle by vm.transformAngle.collectAsStateWithLifecycle()
+    val handwritingBusy by vm.handwritingBusy.collectAsStateWithLifecycle()
 
     val settingsVm: SettingsViewModel = hiltViewModel()
     val settings by settingsVm.settings.collectAsStateWithLifecycle()
@@ -87,6 +97,9 @@ fun EditorScreen(
     var dockCollapsed by remember { mutableStateOf(false) }
     var newTextAt by remember { mutableStateOf<Triple<String, Float, Float>?>(null) }
     var editPair by remember { mutableStateOf<Pair<String, TextDto>?>(null) }
+    // Recognized handwriting waiting for the user's confirmation (pageId to text).
+    var handwritingResult by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var recognizing by remember { mutableStateOf(false) }
 
     val failedMsg = stringResource(R.string.failed)
 
@@ -129,8 +142,30 @@ fun EditorScreen(
             laserBegin = vm::laserBegin,
             laserMove = vm::laserMove,
             laserEnd = vm::laserEnd,
-            laserClear = vm::laserClear
+            laserClear = vm::laserClear,
+            strokeStraighten = vm::strokeStraighten,
+            lassoFromPoints = vm::selectWithPolygon,
+            selectionTransformBegin = vm::beginSelectionTransform,
+            selectionRotateBegin = vm::beginSelectionRotation,
+            selectionResize = vm::selectionResize,
+            selectionRotate = vm::selectionRotate,
+            selectionTransformEnd = vm::endSelectionTransform
         )
+    }
+
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    fun convertHandwriting() {
+        val pageId = state.selectedPageId ?: return
+        recognizing = true
+        scope.launch {
+            val text = vm.recognizeSelectionHandwriting()
+            recognizing = false
+            if (text.isNullOrBlank()) {
+                Toast.makeText(context, context.getString(R.string.handwriting_unrecognized), Toast.LENGTH_SHORT).show()
+            } else {
+                handwritingResult = pageId to text
+            }
+        }
     }
 
     val imagePicker = rememberLauncherForActivityResult(
@@ -196,8 +231,39 @@ fun EditorScreen(
                         laserTrail = laserTrail,
                         laserDrawing = laserDrawing,
                         laserDurationSec = state.laserDurationSec,
+                        snapGuides = snapGuides,
+                        transformAngle = transformAngle,
                         callbacks = callbacks,
                         modifier = Modifier.fillMaxSize()
+                    )
+
+                    // ---- Lasso selection context bar (above the selection) ----
+                    SelectionContextLayer(
+                        state = state,
+                        layout = layout,
+                        zoom = zoom,
+                        handwritingBusy = recognizing || handwritingBusy,
+                        askAiAvailable = aiApp != null,
+                        onDuplicate = vm::duplicateSelection,
+                        onCopy = { vm.copySelection() },
+                        onCut = vm::cutSelection,
+                        onPaste = { vm.pasteClipboard() },
+                        onDelete = vm::deleteSelection,
+                        onGroup = vm::groupSelection,
+                        onUngroup = vm::ungroupSelection,
+                        onToFront = { vm.reorderSelection(true) },
+                        onToBack = { vm.reorderSelection(false) },
+                        onRecolor = vm::recolorSelection,
+                        onConvertHandwriting = ::convertHandwriting,
+                        onCopyText = { TextActions.copy(context, vm.selectedElementsText()) },
+                        onTranslate = { TextActions.translate(context, vm.selectedElementsText()) },
+                        onAskAi = if (aiApp != null) {
+                            { TextActions.askAi(context, vm.selectedElementsText(), aiApp) }
+                        } else null,
+                        onShare = { TextActions.share(context, vm.selectedElementsText()) },
+                        onDismiss = vm::clearSelection,
+                        onPasteWithoutSelection = { vm.pasteClipboard() },
+                        canConvertHandwriting = vm.selectionHasHandwriting() && vm.handwritingRecognitionAvailable()
                     )
 
                     // Floating page counter at the far right, shown while flipping pages.
@@ -323,6 +389,8 @@ fun EditorScreen(
                         onDeletePreset = vm::deletePenPreset,
                         onToolbarOrderChange = vm::setToolbarTools,
                         onLaserDurationChange = vm::setLaserDuration,
+                        onLassoSettingsChange = vm::updateLassoSettings,
+                        onHighlighterStraight = vm::setHighlighterStraight,
                         modifier = dockModifier
                     )
 
@@ -431,7 +499,136 @@ fun EditorScreen(
             }
         )
     }
+
+    // Handwriting → text: the recognized text is editable and the original
+    // strokes stay untouched until the user confirms.
+    handwritingResult?.let { (pageId, text) ->
+        val bb = remember(text) { vm.selectionBounds() }
+        val page = state.pages.firstOrNull { it.id == pageId }
+        TextElementDialog(
+            initial = null,
+            prefill = text,
+            onDismiss = { handwritingResult = null },
+            onSave = { t, color, size ->
+                val x = (bb?.get(0) ?: 40f).coerceAtLeast(8f)
+                val y = (bb?.get(3) ?: 60f) + 8f
+                val width = page?.let { (it.width - x - 20f).coerceAtLeast(120f) } ?: 300f
+                if (y + size * 2f < (page?.height ?: Float.MAX_VALUE)) {
+                    vm.addText(pageId, x, y, t, color, size, width)
+                } else {
+                    vm.addText(pageId, x, ((bb?.get(1) ?: 20f) - size * 1.6f).coerceAtLeast(8f), t, color, size, width)
+                }
+                handwritingResult = null
+            }
+        )
+    }
 }
+
+/**
+ * Positions the selection context bar right above the selection box (or
+ * below it when the box touches the top bar). Also offers a paste button
+ * when nothing is selected but the clipboard holds elements.
+ */
+@Composable
+private fun SelectionContextLayer(
+    state: EditorUiState,
+    layout: PageLayoutInfo,
+    zoom: ZoomState,
+    handwritingBusy: Boolean,
+    askAiAvailable: Boolean,
+    onDuplicate: () -> Unit,
+    onCopy: () -> Unit,
+    onCut: () -> Unit,
+    onPaste: () -> Unit,
+    onDelete: () -> Unit,
+    onGroup: () -> Unit,
+    onUngroup: () -> Unit,
+    onToFront: () -> Unit,
+    onToBack: () -> Unit,
+    onRecolor: (Long) -> Unit,
+    onConvertHandwriting: () -> Unit,
+    onCopyText: () -> Unit,
+    onTranslate: () -> Unit,
+    onAskAi: (() -> Unit)?,
+    onShare: () -> Unit,
+    onDismiss: () -> Unit,
+    onPasteWithoutSelection: () -> Unit,
+    canConvertHandwriting: Boolean
+) {
+    val pid = state.selectedPageId
+    val content = pid?.let { state.contents[it] }
+    val sel = state.selection
+    if (pid == null || content == null || sel.isEmpty()) {
+        if (state.hasClipboard && state.tool == Tool.LASSO) {
+            Box(Modifier.fillMaxSize()) {
+                var barWidth by remember { mutableStateOf(0) }
+                SelectionContextBar(
+                    actions = SelectionActions(false, false, false, false, true),
+                    onDuplicate = onDuplicate, onCopy = onCopy, onCut = onCut, onPaste = onPasteWithoutSelection,
+                    onDelete = onDelete, onGroup = onGroup, onUngroup = onUngroup, onToFront = onToFront,
+                    onToBack = onToBack, onRecolor = onRecolor, onConvertHandwriting = onConvertHandwriting,
+                    onCopyText = onCopyText, onTranslate = onTranslate, onAskAi = onAskAi, onShare = onShare,
+                    onDismiss = onDismiss,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .windowInsetsPadding(WindowInsets.navigationBars)
+                        .padding(bottom = 96.dp)
+                        .onSizeChanged { barWidth = it.width }
+                )
+            }
+        }
+        return
+    }
+    val bb = remember(sel, content, state.versions[pid]) {
+        com.nanote.app.ink.SelectionGeometry.selectionBBox(content, sel)
+    } ?: return
+    val grouped = remember(sel, content) {
+        val bundles = ArrayList<String>()
+        content.strokes.forEach { if (it.id in sel) bundles += it.bundle }
+        content.texts.forEach { if (it.id in sel) bundles += it.bundle }
+        content.images.forEach { if (it.id in sel) bundles += it.bundle }
+        bundles.isNotEmpty() && bundles.all { it.isNotEmpty() && it == bundles[0] }
+    }
+    val hasText = content.texts.any { it.id in sel }
+    val canConvert = canConvertHandwriting
+    var barWidth by remember { mutableStateOf(0) }
+    var barHeight by remember { mutableStateOf(0) }
+    val top = layout.topOf(pid) ?: 0f
+    // content → screen
+    val sx = { x: Float -> x * zoom.scale + zoom.offset.x }
+    val sy = { y: Float -> y * zoom.scale + zoom.offset.y }
+    val boxLeft = sx(bb[0]); val boxRight = sx(bb[2])
+    val boxTop = sy(bb[1] + top); val boxBottom = sy(bb[3] + top)
+    val placeBelow = boxTop - barHeight - 52f < 0f
+    val y = if (placeBelow) boxBottom + 14f else boxTop - barHeight - 14f - 30f * zoom.scale
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val maxW = with(LocalDensity.current) { maxWidth.toPx() }
+        val centerX = ((boxLeft + boxRight) / 2f - barWidth / 2f)
+            .coerceIn(8f, (maxW - barWidth - 8f).coerceAtLeast(8f))
+        SelectionContextBar(
+            actions = SelectionActions(
+                canGroup = sel.size >= 2 && !grouped,
+                canUngroup = grouped,
+                canConvertHandwriting = canConvert,
+                hasText = hasText,
+                canPaste = state.hasClipboard,
+                handwritingBusy = handwritingBusy,
+                askAiAvailable = askAiAvailable
+            ),
+            onDuplicate = onDuplicate, onCopy = onCopy, onCut = onCut, onPaste = onPaste,
+            onDelete = onDelete, onGroup = onGroup, onUngroup = onUngroup, onToFront = onToFront,
+            onToBack = onToBack, onRecolor = onRecolor, onConvertHandwriting = onConvertHandwriting,
+            onCopyText = onCopyText, onTranslate = onTranslate, onAskAi = onAskAi, onShare = onShare,
+            onDismiss = onDismiss,
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .offset { IntOffset(centerX.toInt(), y.toInt().coerceAtLeast(52)) }
+                .onSizeChanged { barWidth = it.width; barHeight = it.height }
+        )
+    }
+}
+
+
 
 /**
  * Small semi-transparent page counter floating at the far right of the

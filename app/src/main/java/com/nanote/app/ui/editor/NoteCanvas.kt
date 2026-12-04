@@ -35,20 +35,28 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.drawText
+import com.nanote.app.ink.SelectionGeometry
+import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
 import com.nanote.app.data.db.PageEntity
-import com.nanote.app.domain.ImageDto
 import com.nanote.app.domain.InkPoint
 import com.nanote.app.domain.PageContentDto
 import com.nanote.app.domain.PenConfig
 import com.nanote.app.domain.ShapeConfig
 import com.nanote.app.domain.ShapeType
 import com.nanote.app.domain.StrokeDto
-import com.nanote.app.domain.TextDto
 import com.nanote.app.domain.Tool
-import com.nanote.app.ink.InkGeometry
 import com.nanote.app.ink.PagePainter
 import com.nanote.app.ink.ShapeRenderer
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** Layout constants shared by the canvas and the screen (content points, 1/72"). */
 const val PAGE_GAP = 28f
@@ -83,7 +91,17 @@ data class NoteCanvasCallbacks(
     val laserBegin: (InkPoint) -> Unit = {},
     val laserMove: (InkPoint) -> Unit = {},
     val laserEnd: () -> Unit = {},
-    val laserClear: () -> Unit = {}
+    val laserClear: () -> Unit = {},
+    /** Straighten the live highlighter stroke (pen held still). */
+    val strokeStraighten: () -> Unit = {},
+    /** Closed pen loop became a lasso selection ("circle to lasso"). */
+    val lassoFromPoints: (String, List<InkPoint>) -> Unit = { _, _ -> },
+    /** Selection box transforms (resize handles / rotation handle). */
+    val selectionTransformBegin: () -> Unit = {},
+    val selectionRotateBegin: (Float, Float) -> Unit = { _, _ -> },
+    val selectionResize: (Int, Float, Float) -> Unit = { _, _, _ -> },
+    val selectionRotate: (Float, Float) -> Unit = { _, _ -> },
+    val selectionTransformEnd: () -> Unit = {}
 )
 
 /** Computes vertical page positions inside the content space. */
@@ -135,6 +153,32 @@ private const val MODE_LASSO = 3
 private const val MODE_MOVE = 4
 private const val MODE_ZOOM = 5
 private const val MODE_LASER = 6
+private const val MODE_HANDLE = 7
+
+/** Handles of the selection box (corners, edge midpoints, rotation). */
+private const val HANDLE_TL = 0
+private const val HANDLE_TR = 1
+private const val HANDLE_BR = 2
+private const val HANDLE_BL = 3
+private const val HANDLE_TOP = 4
+private const val HANDLE_RIGHT = 5
+private const val HANDLE_BOTTOM = 6
+private const val HANDLE_LEFT = 7
+private const val HANDLE_ROTATE = 8
+
+/** Pen must stay still this long to straighten a highlighter / convert a loop. */
+private const val HOLD_MS = 420L
+
+/** Positions (page-local) of the eight resize handles of a selection box. */
+private fun handlePositions(bb: FloatArray): Array<Pair<Float, Float>> {
+    val l = bb[0]; val t = bb[1]; val r = bb[2]; val b = bb[3]
+    val cx = (l + r) / 2f
+    val cy = (t + b) / 2f
+    return arrayOf(
+        l to t, r to t, r to b, l to b,
+        cx to t, r to cy, cx to b, l to cy
+    )
+}
 
 /** Trail fade-out time once the laser dwell time has elapsed. */
 private const val LASER_FADE_MS = 450
@@ -150,11 +194,15 @@ fun NoteCanvas(
     laserTrail: List<InkPoint>? = null,
     laserDrawing: Boolean = false,
     laserDurationSec: Int = 3,
+    snapGuides: List<SnapGuide> = emptyList(),
+    transformAngle: Float? = null,
     callbacks: NoteCanvasCallbacks,
     modifier: Modifier = Modifier
 ) {
     val st = rememberUpdatedState(state)
     val cb = rememberUpdatedState(callbacks)
+    val liveStrokeState = rememberUpdatedState(liveStroke)
+    val textMeasurer = rememberTextMeasurer()
     // pointerInput(Unit) captures values once - keep these updated manually.
     val selActive = rememberUpdatedState(textSelectionActive)
     val layout = remember(state.pages) { PageLayoutInfo(state.pages) }
@@ -226,24 +274,30 @@ fun NoteCanvas(
         val content = s.contents[pid] ?: return false
         val selTop = layoutState.value.topOf(pid) ?: return false
         val local = Offset(point.x, point.y - selTop)
-        s.selection.forEach { id ->
-            content.strokes.find { it.id == id }?.let { b ->
-                val bb = InkGeometry.strokeBBox(b, 4f)
-                if (local.x >= bb[0] && local.x <= bb[2] && local.y >= bb[1] && local.y <= bb[3]) return true
-            }
-            content.texts.find { it.id == id }?.let { t ->
-                val m = PagePainter.measureText(t)
-                if (local.x >= t.x - 4 && local.x <= t.x + m[0] + 4 &&
-                    local.y >= t.y - 4 && local.y <= t.y + m[1] + 4
-                ) return true
-            }
-            content.images.find { it.id == id }?.let { img ->
-                if (local.x >= img.x - 4 && local.x <= img.x + img.w + 4 &&
-                    local.y >= img.y - 4 && local.y <= img.y + img.h + 4
-                ) return true
-            }
+        val bb = SelectionGeometry.selectionBBox(content, s.selection) ?: return false
+        val pad = 4f
+        return local.x >= bb[0] - pad && local.x <= bb[2] + pad && local.y >= bb[1] - pad && local.y <= bb[3] + pad
+    }
+
+    /** Handle under the content point (page-local), or null. */
+    fun hitSelectionHandle(contentPoint: Offset): Pair<Int, Float>? {
+        val s = st.value
+        val pid = s.selectedPageId ?: return null
+        val content = s.contents[pid] ?: return null
+        val top = layoutState.value.topOf(pid) ?: return null
+        val bb = SelectionGeometry.selectionBBox(content, s.selection) ?: return null
+        val local = Offset(contentPoint.x, contentPoint.y - top)
+        val radius = 16f / zoom.scale
+        val pad = 4f / zoom.scale
+        val l = bb[0] - pad; val t = bb[1] - pad; val r = bb[2] + pad; val b = bb[3] + pad
+        val cx = (l + r) / 2f
+        val rotY = t - 30f / zoom.scale
+        if (abs(local.x - cx) <= radius && abs(local.y - rotY) <= radius) return HANDLE_ROTATE to top
+        val positions = arrayOf(l to t, r to t, r to b, l to b, cx to t, r to (t + b) / 2f, cx to b, l to (t + b) / 2f)
+        positions.forEachIndexed { i, (hx, hy) ->
+            if (abs(local.x - hx) <= radius && abs(local.y - hy) <= radius) return i to top
         }
-        return false
+        return null
     }
 
     val chromeColor = androidx.compose.material3.MaterialTheme.colorScheme.surfaceVariant
@@ -284,6 +338,8 @@ fun NoteCanvas(
                     // its top offset, so strokes must be stored page-relative to land
                     // exactly under the pen tip on every page (PDF or paper).
                     var mode = MODE_PAN
+                    var handleKind = -1
+                    var holdDone = false
                     var pageId: String? = null
                     var pageTop = 0f // content-space Y of the active page's top edge
                     val downContent = zoom.screenToContent(down.position)
@@ -323,7 +379,17 @@ fun NoteCanvas(
                         }
                         canDraw && effectiveTool == Tool.LASSO -> {
                             val hit = layoutState.value.pageAt(downContent.x, downContent.y)
-                            if (s.selection.isNotEmpty() && hitSelection(downContent)) {
+                            val handle = if (s.selection.isNotEmpty()) hitSelectionHandle(downContent) else null
+                            if (handle != null) {
+                                mode = MODE_HANDLE
+                                pageId = s.selectedPageId
+                                handleKind = handle.first
+                                pageTop = handle.second
+                                cb.value.selectionTransformBegin()
+                                if (handleKind == HANDLE_ROTATE) {
+                                    cb.value.selectionRotateBegin(downContent.x, downContent.y - pageTop)
+                                }
+                            } else if (s.selection.isNotEmpty() && hitSelection(downContent)) {
                                 mode = MODE_MOVE
                                 pageId = s.selectedPageId
                             } else if (hit != null) {
@@ -395,11 +461,57 @@ fun NoteCanvas(
                             MODE_LASER -> cb.value.laserMove(
                                 InkPoint(contentP.x, contentP.y, 0f, active.uptimeMillis)
                             )
+                            MODE_HANDLE -> {
+                                val lx = contentP.x
+                                val ly = contentP.y - pageTop
+                                if (handleKind == HANDLE_ROTATE) cb.value.selectionRotate(lx, ly)
+                                else cb.value.selectionResize(handleKind, lx, ly)
+                            }
                         }
                     }
 
                     while (true) {
-                        val event = awaitPointerEvent()
+                        // Holding the pen still: straighten the highlighter stroke or turn a
+                        // closed pen loop into a lasso selection (Notewise-style).
+                        val cur = st.value
+                        val holdEnabled = mode == MODE_DRAW && !drawingShape && !holdDone && (
+                            (cur.hlStraight && cur.tool == Tool.HIGHLIGHTER) ||
+                                (cur.lassoSettings.circleToLasso && cur.tool == Tool.PEN)
+                            )
+                        val event = if (holdEnabled) {
+                            withTimeoutOrNull(HOLD_MS) { awaitPointerEvent() }
+                        } else {
+                            awaitPointerEvent()
+                        }
+                        if (event == null) {
+                            holdDone = true
+                            if (cur.tool == Tool.HIGHLIGHTER) {
+                                cb.value.strokeStraighten()
+                            } else {
+                                val pts = liveStrokeState.value?.points ?: emptyList()
+                                val minDim = 28f / zoom.scale
+                                val closedGap = 26f / zoom.scale
+                                var minX = Float.MAX_VALUE; var minY = Float.MAX_VALUE
+                                var maxX = -Float.MAX_VALUE; var maxY = -Float.MAX_VALUE
+                                pts.forEach { q ->
+                                    minX = min(minX, q.x); minY = min(minY, q.y)
+                                    maxX = max(maxX, q.x); maxY = max(maxY, q.y)
+                                }
+                                val closed = pts.size >= 12 &&
+                                    hypot(pts.first().x - pts.last().x, pts.first().y - pts.last().y) < closedGap &&
+                                    (maxX - minX) >= minDim && (maxY - minY) >= minDim
+                                if (closed && pageId != null) {
+                                    cb.value.strokeCancel()
+                                    liveStrokePageId = null
+                                    cb.value.lassoFromPoints(pageId!!, pts)
+                                    // Let the user move the new selection right away.
+                                    mode = MODE_MOVE
+                                    pageId = st.value.selectedPageId ?: pageId
+                                    holdDone = true
+                                }
+                            }
+                            continue
+                        }
                         val pressed = event.changes.filter { it.pressed }
                         if (pressed.isEmpty()) {
                             upTime = event.changes.firstOrNull()?.uptimeMillis ?: upTime
@@ -409,7 +521,7 @@ fun NoteCanvas(
                         // Palm rejection: while working with a stylus, ignore touch pointers.
                         val workingWithStylus = isStylus &&
                             (mode == MODE_DRAW || mode == MODE_ERASE || mode == MODE_LASSO ||
-                                mode == MODE_MOVE || mode == MODE_LASER)
+                                mode == MODE_MOVE || mode == MODE_LASER || mode == MODE_HANDLE)
                         if (workingWithStylus && pressed.any { it.type == PointerType.Touch }) {
                             pressed.firstOrNull { it.id == activeId && it.type != PointerType.Touch }
                                 ?.let { processActive(it) }
@@ -435,6 +547,7 @@ fun NoteCanvas(
                                 }
                                 MODE_MOVE -> cb.value.endSelectionMove()
                                 MODE_LASER -> cb.value.laserEnd()
+                                MODE_HANDLE -> cb.value.selectionTransformEnd()
                             }
                             mode = MODE_ZOOM
                             continue
@@ -506,6 +619,7 @@ fun NoteCanvas(
                         }
                         MODE_ERASE -> cb.value.endErase()
                         MODE_LASER -> cb.value.laserEnd()
+                        MODE_HANDLE -> cb.value.selectionTransformEnd()
                         MODE_LASSO -> {
                             cb.value.lassoEnd()
                             lassoPageId = null
@@ -683,52 +797,145 @@ fun NoteCanvas(
                 }
             }
 
-            // live lasso polygon
-            liveLasso?.let { poly ->
-                if (poly.size > 1) {
-                    val top = lassoPageId?.let { layout.topOf(it) } ?: 0f
+            // snap-to-align guides (page-local lines of the active page)
+            if (snapGuides.isNotEmpty()) {
+                val gTop = state.selectedPageId?.let { layout.topOf(it) } ?: 0f
+                val gPage = state.selectedPageId?.let { id -> layout.pages.firstOrNull { it.id == id } }
+                val gBottom = gTop + (gPage?.height ?: 0f)
+                val gRight = gPage?.width ?: size.width / zoom.scale
+                snapGuides.forEach { g ->
                     val path = Path()
-                    path.moveTo(poly[0].x, poly[0].y + top)
-                    poly.drop(1).forEach { path.lineTo(it.x, it.y + top) }
+                    if (g.vertical) {
+                        path.moveTo(g.pos, gTop)
+                        path.lineTo(g.pos, gBottom)
+                    } else {
+                        path.moveTo(0f, g.pos + gTop)
+                        path.lineTo(gRight, g.pos + gTop)
+                    }
                     drawPath(
                         path = path,
-                        color = lassoColor,
+                        color = selectionColor.copy(alpha = 0.8f),
                         style = Stroke(
-                            width = 1.4f / zoom.scale,
-                            cap = StrokeCap.Round,
-                            join = StrokeJoin.Round,
-                            pathEffect = PathEffect.dashPathEffect(
-                                floatArrayOf(8f / zoom.scale, 5f / zoom.scale)
-                            )
+                            width = 1.2f / zoom.scale,
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f / zoom.scale, 6f / zoom.scale))
                         )
                     )
                 }
             }
 
-            // selection bboxes
+            // live lasso polygon (free-form or rectangle)
+            liveLasso?.let { poly ->
+                if (poly.size > 1) {
+                    val top = lassoPageId?.let { layout.topOf(it) } ?: 0f
+                    val lassoStyle = Stroke(
+                        width = 1.4f / zoom.scale,
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round,
+                        pathEffect = PathEffect.dashPathEffect(
+                            floatArrayOf(8f / zoom.scale, 5f / zoom.scale)
+                        )
+                    )
+                    if (state.lassoSettings.rectangle && poly.size >= 3) {
+                        val a = poly[0]
+                        val c = poly[2]
+                        drawRect(
+                            color = lassoColor,
+                            topLeft = Offset(min(a.x, c.x), min(a.y, c.y) + top),
+                            size = Size(abs(c.x - a.x), abs(c.y - a.y)),
+                            style = lassoStyle
+                        )
+                    } else {
+                        val path = Path()
+                        path.moveTo(poly[0].x, poly[0].y + top)
+                        poly.drop(1).forEach { path.lineTo(it.x, it.y + top) }
+                        drawPath(path = path, color = lassoColor, style = lassoStyle)
+                    }
+                }
+            }
+
+            // selection box: blue frame, 8 resize handles, rotation handle, pivot
             if (state.selection.isNotEmpty()) {
                 val pid = state.selectedPageId
                 if (pid != null) {
                     val top = layout.topOf(pid) ?: 0f
                     val content = state.contents[pid] ?: PageContentDto.EMPTY
-                    state.selection.forEach { id ->
-                        val bbox: FloatArray? =
-                            content.strokes.find { it.id == id }?.let { InkGeometry.strokeBBox(it, 3f) }
-                                ?: content.texts.find { it.id == id }?.let { t: TextDto ->
-                                    val m = PagePainter.measureText(t)
-                                    floatArrayOf(t.x - 3f, t.y - 3f, t.x + m[0] + 3f, t.y + m[1] + 3f)
-                                }
-                                ?: content.images.find { it.id == id }?.let { img: ImageDto ->
-                                    floatArrayOf(img.x - 3f, img.y - 3f, img.x + img.w + 3f, img.y + img.h + 3f)
-                                }
-                        if (bbox != null) {
-                            drawRoundRect(
-                                color = selectionColor.copy(alpha = 0.65f),
-                                topLeft = Offset(bbox[0], bbox[1] + top),
-                                size = Size(bbox[2] - bbox[0], bbox[3] - bbox[1]),
-                                cornerRadius = CornerRadius(5f),
-                                style = Stroke(width = 1.3f / zoom.scale)
+                    val bb = SelectionGeometry.selectionBBox(content, state.selection)
+                    if (bb != null) {
+                        val pad = 4f / zoom.scale
+                        val l = bb[0] - pad
+                        val t = bb[1] - pad
+                        val r = bb[2] + pad
+                        val b = bb[3] + pad
+                        val cx = (l + r) / 2f
+                        val cy = (t + b) / 2f
+                        val lineWidth = 1.5f / zoom.scale
+                        val handleSize = 11f / zoom.scale
+                        val handleFill = Color.White
+                        val handleBorder = selectionColor
+
+                        drawRect(
+                            color = selectionColor,
+                            topLeft = Offset(l, t + top),
+                            size = Size(r - l, b - t),
+                            style = Stroke(width = lineWidth)
+                        )
+                        // rotation stem + handle
+                        val rotY = t - 30f / zoom.scale
+                        drawLine(
+                            color = selectionColor,
+                            start = Offset(cx, t + top),
+                            end = Offset(cx, rotY + top),
+                            strokeWidth = lineWidth
+                        )
+                        drawCircle(
+                            color = handleFill,
+                            radius = 7f / zoom.scale,
+                            center = Offset(cx, rotY + top)
+                        )
+                        drawCircle(
+                            color = handleBorder,
+                            radius = 7f / zoom.scale,
+                            center = Offset(cx, rotY + top),
+                            style = Stroke(width = lineWidth)
+                        )
+                        // 8 resize handles
+                        handlePositions(floatArrayOf(l, t, r, b)).forEach { (hx, hy) ->
+                            drawRect(
+                                color = handleFill,
+                                topLeft = Offset(hx - handleSize / 2f, hy - handleSize / 2f + top),
+                                size = Size(handleSize, handleSize)
                             )
+                            drawRect(
+                                color = handleBorder,
+                                topLeft = Offset(hx - handleSize / 2f, hy - handleSize / 2f + top),
+                                size = Size(handleSize, handleSize),
+                                style = Stroke(width = lineWidth)
+                            )
+                        }
+                        // centre pivot
+                        drawCircle(
+                            color = selectionColor.copy(alpha = 0.9f),
+                            radius = 2.6f / zoom.scale,
+                            center = Offset(cx, cy + top)
+                        )
+                        // rotation angle label
+                        transformAngle?.let { angle ->
+                            val label = "%.0f°".format(angle)
+                            val layout = textMeasurer.measure(
+                                label,
+                                style = TextStyle(
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp
+                                )
+                            )
+                            val bg = Offset(r + 8f / zoom.scale, t + top)
+                            drawRect(
+                                color = selectionColor,
+                                topLeft = bg,
+                                size = Size(layout.size.width + 10f, layout.size.height + 4f)
+                            )
+                            drawText(layout, topLeft = bg + Offset(5f, 2f))
                         }
                     }
                 }

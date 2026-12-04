@@ -74,29 +74,25 @@ fun NewNotebookDialog(
                     stringResource(R.string.template),
                     style = MaterialTheme.typography.labelLarge
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = template == PageTemplate.BLANK,
-                        onClick = { template = PageTemplate.BLANK },
-                        label = { Text(stringResource(R.string.template_blank)) }
-                    )
-                    FilterChip(
-                        selected = template == PageTemplate.LINED,
-                        onClick = { template = PageTemplate.LINED },
-                        label = { Text(stringResource(R.string.template_lined)) }
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = template == PageTemplate.GRID,
-                        onClick = { template = PageTemplate.GRID },
-                        label = { Text(stringResource(R.string.template_grid)) }
-                    )
-                    FilterChip(
-                        selected = template == PageTemplate.DOTS,
-                        onClick = { template = PageTemplate.DOTS },
-                        label = { Text(stringResource(R.string.template_dots)) }
-                    )
+                // Template gallery: a real miniature of every paper template.
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.verticalScroll(rememberScrollState())
+                ) {
+                    com.nanote.app.ui.components.ALL_TEMPLATES.chunked(3).forEach { row ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            row.forEach { tpl ->
+                                com.nanote.app.ui.components.TemplatePreview(
+                                    template = tpl,
+                                    selected = template == tpl,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clickable { template = tpl }
+                                )
+                            }
+                            repeat(3 - row.size) { androidx.compose.foundation.layout.Spacer(Modifier.weight(1f)) }
+                        }
+                    }
                 }
                 if (folders.isNotEmpty()) {
                     Text(

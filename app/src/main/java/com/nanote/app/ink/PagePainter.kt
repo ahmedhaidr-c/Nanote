@@ -96,7 +96,10 @@ object PagePainter {
         get() = paints.get() ?: Paints().also { paints.set(it) }
 
     /** A bitmap placed on the page beneath the ink (image element or PDF page). */
-    private class BaseImage(val bmp: Bitmap?, val path: String, val x: Float, val y: Float, val w: Float, val h: Float)
+    private class BaseImage(
+        val bmp: Bitmap?, val path: String, val x: Float, val y: Float,
+        val w: Float, val h: Float, val rotation: Float = 0f
+    )
 
     /** Paper background colors offered for note pages. */
     val paperColors = listOf(
@@ -151,9 +154,108 @@ object PagePainter {
                     y += GRID
                 }
             }
+            PageTemplate.CORNELL -> drawCornell(canvas, w, h)
+            PageTemplate.CHECKLIST -> drawChecklist(canvas, w, h)
+            PageTemplate.WEEKLY -> drawWeekly(canvas, w, h)
+            PageTemplate.STAFF -> drawStaff(canvas, w, h)
+            PageTemplate.HEX -> drawHexGrid(canvas, w, h)
         }
         p.line.colorFilter = null
         p.dot.colorFilter = null
+    }
+
+    /** Cornell: title band, cue column (left third), ruled note area, summary band. */
+    private fun drawCornell(canvas: Canvas, w: Float, h: Float) {
+        val titleY = MARGIN + 34f
+        val summaryY = h * 0.74f
+        val cueX = MARGIN + (w - MARGIN * 2f) * 0.34f
+        canvas.drawLine(MARGIN, titleY, w - MARGIN, titleY, p.line)
+        canvas.drawLine(MARGIN, summaryY, w - MARGIN, summaryY, p.line)
+        canvas.drawLine(cueX, titleY, cueX, summaryY, p.line)
+        var y = titleY + LINE_GAP
+        while (y < summaryY - 6f) {
+            canvas.drawLine(cueX + 10f, y, w - MARGIN, y, p.line)
+            y += LINE_GAP
+        }
+    }
+
+    /** Checklist: a tick box with a writing line for every row. */
+    private fun drawChecklist(canvas: Canvas, w: Float, h: Float) {
+        val row = LINE_GAP * 1.6f
+        val box = 12f
+        var y = MARGIN + 14f
+        while (y + box < h - MARGIN) {
+            canvas.drawRect(MARGIN, y, MARGIN + box, y + box, p.line)
+            canvas.drawLine(MARGIN + box + 10f, y + box, w - MARGIN, y + box, p.line)
+            y += row
+        }
+    }
+
+    /** Weekly planner: header row + one row per day with a narrow label column. */
+    private fun drawWeekly(canvas: Canvas, w: Float, h: Float) {
+        val labelX = MARGIN + (w - MARGIN * 2f) * 0.22f
+        val top = MARGIN + 40f
+        val bottom = h - MARGIN
+        val rowH = (bottom - top) / 7f
+        canvas.drawLine(MARGIN, top, w - MARGIN, top, p.line)
+        canvas.drawLine(labelX, MARGIN, labelX, bottom, p.line)
+        var i = 0
+        while (i <= 7) {
+            val y = top + rowH * i
+            canvas.drawLine(MARGIN, y, w - MARGIN, y, p.line)
+            i++
+        }
+        // header ticks (date numbers)
+        var d = 0
+        while (d < 7) {
+            val cy = top + rowH * d + rowH / 2f
+            canvas.drawCircle(MARGIN + (labelX - MARGIN) / 2f, cy, 1.2f, p.dot)
+            d++
+        }
+    }
+
+    /** Music staff: groups of five lines. */
+    private fun drawStaff(canvas: Canvas, w: Float, h: Float) {
+        val gap = 7f
+        val groupGap = 44f
+        var y = MARGIN + 36f
+        while (y + gap * 4f < h - MARGIN) {
+            var i = 0
+            while (i < 5) {
+                val ly = y + gap * i
+                canvas.drawLine(MARGIN, ly, w - MARGIN, ly, p.line)
+                i++
+            }
+            y += gap * 4f + groupGap
+        }
+    }
+
+    /** Hexagonal grid. */
+    private fun drawHexGrid(canvas: Canvas, w: Float, h: Float) {
+        val r = 11f
+        val hexW = r * 1.5f
+        val hexH = r * Math.sqrt(3.0).toFloat()
+        var col = 0
+        var x = MARGIN + r
+        while (x < w - MARGIN) {
+            var y = MARGIN + hexH / 2f + (if (col % 2 == 1) hexH / 2f else 0f)
+            while (y < h - MARGIN + hexH) {
+                val path = android.graphics.Path()
+                var k = 0
+                while (k < 6) {
+                    val a = Math.PI / 3.0 * k
+                    val px = x + r * Math.cos(a).toFloat()
+                    val py = y + r * Math.sin(a).toFloat()
+                    if (k == 0) path.moveTo(px, py) else path.lineTo(px, py)
+                    k++
+                }
+                path.close()
+                canvas.drawPath(path, p.line)
+                y += hexH
+            }
+            x += hexW
+            col++
+        }
     }
 
     /**
@@ -168,7 +270,7 @@ object PagePainter {
     ): PageBaseDrawer {
         val beneath = ArrayList<BaseImage>(images.size + 1)
         if (pdfBitmap != null) beneath += BaseImage(pdfBitmap, "", 0f, 0f, page.width, page.height)
-        images.forEach { beneath += BaseImage(null, it.path, it.x, it.y, it.w, it.h) }
+        images.forEach { beneath += BaseImage(null, it.path, it.x, it.y, it.w, it.h, it.rotation) }
         return PageBaseDrawer { canvas, tint ->
             if (pdfBitmap != null) {
                 p.fill.colorFilter = tint
@@ -193,11 +295,18 @@ object PagePainter {
         images.forEach { img ->
             val bmp = img.bmp ?: imageLoader(img.path)
             if (bmp != null) {
+                val rotated = img.rotation != 0f
+                val sc = if (rotated) {
+                    val s = canvas.save()
+                    canvas.rotate(img.rotation, img.x + img.w / 2f, img.y + img.h / 2f)
+                    s
+                } else -1
                 canvas.drawBitmap(
                     bmp, null,
                     RectF(img.x, img.y, img.x + img.w, img.y + img.h),
                     p.bitmap
                 )
+                if (rotated) canvas.restoreToCount(sc)
             }
         }
         p.bitmap.colorFilter = null
@@ -246,16 +355,31 @@ object PagePainter {
 
     private fun drawImages(canvas: Canvas, images: List<ImageDto>, imageLoader: (String) -> Bitmap?) {
         if (images.isEmpty()) return
-        images.forEach { img ->
-            val bmp = imageLoader(img.path)
-            if (bmp != null) {
-                canvas.drawBitmap(
-                    bmp, null,
-                    RectF(img.x, img.y, img.x + img.w, img.y + img.h),
-                    p.bitmap
-                )
-            }
-        }
+        images.forEach { img -> drawImage(canvas, img, null, imageLoader) }
+    }
+
+    private fun drawImage(
+        canvas: Canvas,
+        img: ImageDto,
+        tint: ColorFilter?,
+        imageLoader: (String) -> Bitmap?
+    ) {
+        val bmp = imageLoader(img.path)
+        if (bmp == null) return
+        val rotated = img.rotation != 0f
+        val sc = if (rotated) {
+            val s = canvas.save()
+            canvas.rotate(img.rotation, img.x + img.w / 2f, img.y + img.h / 2f)
+            s
+        } else -1
+        p.bitmap.colorFilter = tint
+        canvas.drawBitmap(
+            bmp, null,
+            RectF(img.x, img.y, img.x + img.w, img.y + img.h),
+            p.bitmap
+        )
+        p.bitmap.colorFilter = null
+        if (rotated) canvas.restoreToCount(sc)
     }
 
     fun drawPageContent(
@@ -437,6 +561,10 @@ object PagePainter {
     fun drawText(canvas: Canvas, t: TextDto) {
         val layout = buildTextLayout(t)
         canvas.save()
+        if (t.rotation != 0f) {
+            // Rotate around the centre of the laid-out text box.
+            canvas.rotate(t.rotation, t.x + layout.width / 2f, t.y + layout.height / 2f)
+        }
         canvas.translate(t.x, t.y)
         layout.draw(canvas)
         canvas.restore()

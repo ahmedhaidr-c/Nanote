@@ -12,7 +12,9 @@ import com.nanote.app.data.ToolSettings
 import com.nanote.app.data.db.NotebookEntity
 import com.nanote.app.data.db.PageEntity
 import com.nanote.app.domain.EraserMode
+import com.nanote.app.domain.ImageDto
 import com.nanote.app.domain.InkPoint
+import com.nanote.app.domain.LassoSettings
 import com.nanote.app.domain.PageContentDto
 import com.nanote.app.domain.PageTemplate
 import com.nanote.app.domain.PenConfig
@@ -27,6 +29,9 @@ import com.nanote.app.domain.TextDto
 import com.nanote.app.domain.Tool
 import com.nanote.app.ink.InkGeometry
 import com.nanote.app.ink.PagePainter
+import com.nanote.app.ink.SelectionGeometry
+import kotlin.math.abs
+import kotlin.math.max
 import com.nanote.app.ink.ShapeGeometry
 import com.nanote.app.pdf.OcrEngine
 import com.nanote.app.pdf.OcrState
@@ -61,6 +66,12 @@ data class EditorUiState(
     val laserDurationSec: Int = 3,
     /** Toolbar schema version of the persisted settings (see ToolSettings.toolbarVersion). */
     val toolbarVersion: Int = 0,
+    /** Lasso / selection preferences. */
+    val lassoSettings: LassoSettings = LassoSettings(),
+    /** Highlighter: hold still to straighten the stroke. */
+    val hlStraight: Boolean = false,
+    /** True when the editor clipboard holds elements that can be pasted. */
+    val hasClipboard: Boolean = false,
     /** User-customized order of tools shown in the floating toolbar. */
     val toolbarTools: List<String> = ToolSettings.DEFAULT_TOOLBAR,
     /** Saved pen presets. */
@@ -84,6 +95,9 @@ data class EditorUiState(
     /** Package of the AI assistant chosen by the user ("" = none). */
     val aiAppPackage: String = ""
 )
+
+/** Alignment guide (page-local coordinate) displayed while moving a selection. */
+data class SnapGuide(val vertical: Boolean, val pos: Float)
 
 /** Undoable editor operations. */
 sealed interface UndoOp {
@@ -126,6 +140,16 @@ sealed interface UndoOp {
 
     data class TemplateChanged(val pageId: String, val old: String, val new: String) : UndoOp
 
+    /**
+     * Whole-page content replacement (resize, rotate, group, ungroup, z-order):
+     * the snapshot before the operation is restored on undo.
+     */
+    data class ContentReplaced(
+        val pageId: String,
+        val old: PageContentDto,
+        val new: PageContentDto
+    ) : UndoOp
+
     /** Recolor of selected strokes/texts (single undo step). */
     data class ItemsRecolored(
         val pageId: String,
@@ -145,6 +169,7 @@ class EditorViewModel @Inject constructor(
     private val textExtractor: PdfTextExtractor,
     private val ocrEngine: OcrEngine,
     private val settingsRepo: SettingsRepository,
+    private val clipboard: EditorClipboard,
     savedStateHandle: SavedStateHandle
 ) : ViewModel() {
 
@@ -169,6 +194,10 @@ class EditorViewModel @Inject constructor(
     val ocrPrompt = MutableStateFlow<String?>(null)
     /** Autosave indicator state for the top bar. */
     val saveState = MutableStateFlow(SaveState.SAVED)
+    /** Alignment guides shown while a selection is being moved (page-local). */
+    val snapGuides = MutableStateFlow<List<SnapGuide>>(emptyList())
+    /** Rotation angle (degrees) shown while rotating the selection. */
+    val transformAngle = MutableStateFlow<Float?>(null)
 
     enum class SaveState { SAVED, PENDING }
 
@@ -215,6 +244,9 @@ class EditorViewModel @Inject constructor(
                                 )
                             ),
                             laserDurationSec = ts.laserDurationSec.coerceIn(1, 30),
+                            lassoSettings = ts.lasso,
+                            hlStraight = ts.hlStraight,
+                            hasClipboard = !clipboard.content.isEmpty,
                             toolbarTools = ts.toolbarTools,
                             toolbarVersion = ts.toolbarVersion,
                             penPresets = ts.penPresets,
@@ -439,6 +471,8 @@ class EditorViewModel @Inject constructor(
             laserColor = laser.color,
             laserSize = laser.size,
             laserDurationSec = s.laserDurationSec,
+            hlStraight = s.hlStraight,
+            lasso = s.lassoSettings,
             toolbarVersion = ToolSettings.TOOLBAR_VERSION
         )
     }
@@ -496,8 +530,12 @@ class EditorViewModel @Inject constructor(
 
     private var currentStrokePageId: String? = null
 
+    /** Set when the highlighter stroke has been straightened by holding still. */
+    private var straightLive = false
+
     fun strokeBegin(pageId: String, point: InkPoint) {
         val s = _state.value
+        straightLive = false
         val isHighlighter = s.tool == Tool.HIGHLIGHTER
         val config = s.penConfigs[s.tool] ?: PenConfig()
         currentStrokePageId = pageId
@@ -522,6 +560,11 @@ class EditorViewModel @Inject constructor(
 
     fun strokeMove(point: InkPoint) {
         val cur = liveStroke.value ?: return
+        if (straightLive) {
+            // Straight marker: keep only the first point and the pointer.
+            liveStroke.value = cur.copy(points = listOf(cur.points.first(), point))
+            return
+        }
         val last = cur.points.lastOrNull()
         if (last != null) {
             val dx = point.x - last.x
@@ -540,6 +583,7 @@ class EditorViewModel @Inject constructor(
         val pageId = currentStrokePageId
         liveStroke.value = null
         currentStrokePageId = null
+        straightLive = false
         if (stroke == null || pageId == null || stroke.points.isEmpty()) return
         commit(UndoOp.ContentAdded(pageId, strokes = listOf(stroke)))
     }
@@ -547,6 +591,19 @@ class EditorViewModel @Inject constructor(
     fun strokeCancel() {
         liveStroke.value = null
         currentStrokePageId = null
+        straightLive = false
+    }
+
+    /**
+     * Straightens the live highlighter stroke (Notewise-style): called when the
+     * pen is held still for a moment while highlighting with the "straight
+     * line" option enabled. Further movement keeps the stroke straight.
+     */
+    fun strokeStraighten() {
+        val cur = liveStroke.value ?: return
+        if (cur.points.size < 2) return
+        straightLive = true
+        liveStroke.value = cur.copy(points = listOf(cur.points.first(), cur.points.last()))
     }
 
     // ---------------- laser pointer (never persisted) ----------------
@@ -730,14 +787,24 @@ class EditorViewModel @Inject constructor(
 
     // ---------------- lasso & selection ----------------
 
+    private var lassoRectStart: InkPoint? = null
+
     fun lassoBegin(pageId: String, p: InkPoint) {
-        clearSelection()
+        if (!_state.value.lassoSettings.addMode && !_state.value.lassoSettings.subtractMode) clearSelection()
+        lassoRectStart = p
         liveLasso.value = listOf(p)
         currentStrokePageId = pageId
     }
 
+    /** Extends the live lasso. In rectangle mode the polygon is rebuilt as the
+     *  rectangle from the start point to the current one. */
     fun lassoMove(p: InkPoint) {
         val cur = liveLasso.value ?: return
+        val start = lassoRectStart
+        if (_state.value.lassoSettings.rectangle && start != null) {
+            liveLasso.value = listOf(start, InkPoint(p.x, start.y), p, InkPoint(start.x, p.y), start)
+            return
+        }
         val last = cur.lastOrNull()
         if (last != null) {
             val dx = p.x - last.x
@@ -749,53 +816,294 @@ class EditorViewModel @Inject constructor(
 
     fun lassoEnd() {
         val poly = liveLasso.value
-        liveLasso.value = null
         val pageId = currentStrokePageId
+        liveLasso.value = null
+        lassoRectStart = null
         currentStrokePageId = null
-        if (poly == null || pageId == null || poly.size < 5) {
-            clearSelection()
+        if (poly == null || pageId == null || poly.size < 3) {
+            if (poly == null) clearSelection()
             return
         }
+        selectWithPolygon(pageId, poly)
+    }
+
+    /**
+     * Selects with an arbitrary closed polygon (used by the lasso tool and by
+     * "circle to lasso", where a closed pen loop becomes a selection).
+     */
+    fun selectWithPolygon(pageId: String, poly: List<InkPoint>) {
+        val settings = _state.value.lassoSettings
         val content = _state.value.contents[pageId] ?: return
-        val selStrokes = expandGroups(
-            content.strokes.filter { InkGeometry.strokeInLasso(it, poly) },
-            content.strokes
-        ).map { it.id }
-        val selTexts = content.texts.filter { t ->
-            val m = PagePainter.measureText(t)
-            InkGeometry.polygonContains(poly, t.x + m[0] / 2f, t.y + m[1] / 2f) ||
-                InkGeometry.polygonContains(poly, t.x, t.y)
-        }.map { it.id }
-        val selImages = content.images.filter { img ->
-            InkGeometry.polygonContains(poly, img.x + img.w / 2f, img.y + img.h / 2f)
-        }.map { it.id }
-        val sel = (selStrokes + selTexts + selImages).toSet()
-        if (sel.isEmpty()) return
-        _state.update { it.copy(selection = sel, selectedPageId = pageId) }
+        val hits = HashSet<String>()
+
+        content.strokes.forEach { s ->
+            if (!settings.accepts(s.kind)) return@forEach
+            val inside = if (settings.fullOnly) strokeFullyInside(s, poly) else InkGeometry.strokeInLasso(s, poly)
+            if (inside) hits += s.id
+        }
+        content.texts.forEach { t ->
+            if (!settings.accepts(LassoSettings.KIND_TEXT)) return@forEach
+            if (elementInPolygon(SelectionGeometry.textBBox(t), poly, settings.fullOnly)) hits += t.id
+        }
+        content.images.forEach { img ->
+            if (!settings.accepts(LassoSettings.KIND_IMAGE)) return@forEach
+            if (elementInPolygon(SelectionGeometry.imageBBox(img), poly, settings.fullOnly)) hits += img.id
+        }
+        if (hits.isEmpty()) {
+            if (!settings.addMode && !settings.subtractMode) clearSelection()
+            return
+        }
+        // Shapes (outline + fill) and user groups are atomic for the selection.
+        val expanded = expandToGroups(hits, content)
+        val current = _state.value.selection
+        val next = when {
+            settings.addMode -> current + expanded
+            settings.subtractMode -> current - expanded
+            else -> expanded
+        }.filter { id -> content.strokes.any { it.id == id } || content.texts.any { it.id == id } || content.images.any { it.id == id } }.toSet()
+        _state.update {
+            it.copy(
+                selection = next,
+                selectedPageId = if (next.isEmpty()) null else pageId
+            )
+        }
+    }
+
+    /** True when every sampled point of the stroke lies inside the polygon. */
+    private fun strokeFullyInside(s: StrokeDto, poly: List<InkPoint>): Boolean {
+        if (s.points.isEmpty()) return false
+        val step = if (s.points.size > 60) 3 else 1
+        var i = 0
+        while (i < s.points.size) {
+            if (!InkGeometry.polygonContains(poly, s.points[i].x, s.points[i].y)) return false
+            i += step
+        }
+        return true
+    }
+
+    /** Centre inside (partial) or all four corners inside (full) of the polygon. */
+    private fun elementInPolygon(bb: FloatArray, poly: List<InkPoint>, fullOnly: Boolean): Boolean {
+        val l = bb[0]; val t = bb[1]; val r = bb[2]; val b = bb[3]
+        if (!fullOnly) {
+            if (InkGeometry.polygonContains(poly, (l + r) / 2f, (t + b) / 2f)) return true
+            // any corner inside counts as touched as well
+            return InkGeometry.polygonContains(poly, l, t) || InkGeometry.polygonContains(poly, r, t) ||
+                InkGeometry.polygonContains(poly, l, b) || InkGeometry.polygonContains(poly, r, b)
+        }
+        return InkGeometry.polygonContains(poly, l, t) && InkGeometry.polygonContains(poly, r, t) &&
+            InkGeometry.polygonContains(poly, l, b) && InkGeometry.polygonContains(poly, r, b)
+    }
+
+    /** Adds the shape parts and the user-group members of every hit element. */
+    private fun expandToGroups(ids: Set<String>, content: PageContentDto): Set<String> {
+        val shapeGroups = content.strokes.filter { it.id in ids && it.groupId.isNotEmpty() }.map { it.groupId }.toSet()
+        val bundles = HashSet<String>()
+        content.strokes.forEach { if (it.id in ids && it.bundle.isNotEmpty()) bundles += it.bundle }
+        content.texts.forEach { if (it.id in ids && it.bundle.isNotEmpty()) bundles += it.bundle }
+        content.images.forEach { if (it.id in ids && it.bundle.isNotEmpty()) bundles += it.bundle }
+        if (shapeGroups.isEmpty() && bundles.isEmpty()) return ids
+        val out = HashSet<String>(ids)
+        content.strokes.forEach { s ->
+            if ((s.groupId.isNotEmpty() && s.groupId in shapeGroups) || (s.bundle.isNotEmpty() && s.bundle in bundles)) out += s.id
+        }
+        content.texts.forEach { t -> if (t.bundle.isNotEmpty() && t.bundle in bundles) out += t.id }
+        content.images.forEach { i -> if (i.bundle.isNotEmpty() && i.bundle in bundles) out += i.id }
+        return out
     }
 
     fun clearSelection() {
+        snapGuides.value = emptyList()
         if (_state.value.selection.isNotEmpty()) {
             _state.update { it.copy(selection = emptySet(), selectedPageId = null) }
         }
     }
 
+    // ---- move with snap-to-align ----
+
     fun selectionMoveBy(dx: Float, dy: Float) {
         val pageId = _state.value.selectedPageId ?: return
-        val sel = _state.value.selection.toList()
+        val sel = _state.value.selection
         if (sel.isEmpty() || (dx == 0f && dy == 0f)) return
-        applyMove(pageId, sel, dx, dy)
+        var ndx = dx
+        var ndy = dy
+        if (_state.value.lassoSettings.snapToAlign) {
+            val s = _state.value
+            val content = s.contents[pageId]
+            val page = s.pages.firstOrNull { it.id == pageId }
+            if (content != null && page != null) {
+                val bb = SelectionGeometry.selectionBBox(content, sel) ?: return
+                val threshold = 7f / currentZoom.coerceAtLeast(0.2f)
+                val others = SelectionGeometry.allBBoxes(content, sel)
+                // vertical candidates: x positions; horizontal candidates: y positions
+                var bestX = Float.MAX_VALUE
+                var guideX: Float? = null
+                var bestY = Float.MAX_VALUE
+                var guideY: Float? = null
+                fun considerX(target: Float, moving: Float) {
+                    val d = target - moving
+                    if (abs(d) < threshold && abs(d) < abs(bestX)) { bestX = d; guideX = target }
+                }
+                fun considerY(target: Float, moving: Float) {
+                    val d = target - moving
+                    if (abs(d) < threshold && abs(d) < abs(bestY)) { bestY = d; guideY = target }
+                }
+                val ml = bb[0] + dx; val mr = bb[2] + dx; val mc = (ml + mr) / 2f
+                val mt = bb[1] + dy; val mb = bb[3] + dy; val mcy = (mt + mb) / 2f
+                considerX(page.width / 2f, mc)
+                considerY(page.height / 2f, mcy)
+                others.forEach { o ->
+                    considerX(o[0], ml); considerX(o[0], mr); considerX(o[2], ml); considerX(o[2], mr)
+                    considerX((o[0] + o[2]) / 2f, mc)
+                    considerY(o[1], mt); considerY(o[1], mb); considerY(o[3], mt); considerY(o[3], mb)
+                    considerY((o[1] + o[3]) / 2f, mcy)
+                }
+                if (bestX != Float.MAX_VALUE) ndx = dx + bestX
+                if (bestY != Float.MAX_VALUE) ndy = dy + bestY
+                val guides = ArrayList<SnapGuide>(2)
+                guideX?.let { guides += SnapGuide(vertical = true, pos = it) }
+                guideY?.let { guides += SnapGuide(vertical = false, pos = it) }
+                snapGuides.value = guides
+            }
+        }
+        applyMove(pageId, sel.toList(), ndx, ndy)
         moveAcc = if (moveAcc != null) {
-            moveAcc!!.copy(dx = moveAcc!!.dx + dx, dy = moveAcc!!.dy + dy)
+            moveAcc!!.copy(dx = moveAcc!!.dx + ndx, dy = moveAcc!!.dy + ndy)
         } else {
-            UndoOp.ContentMoved(pageId, sel, dx, dy)
+            UndoOp.ContentMoved(pageId, sel.toList(), ndx, ndy)
         }
     }
 
     fun endSelectionMove() {
+        snapGuides.value = emptyList()
         val op = moveAcc
         moveAcc = null
         if (op != null) pushUndo(op)
+    }
+
+    // ---- resize / rotate (handles of the selection box) ----
+
+    /** Snapshot of the selected elements at the start of a transform gesture. */
+    private var transformOrig: PageContentDto? = null
+    private var transformPageId: String? = null
+    private var transformBox: FloatArray? = null
+    private var transformChanged = false
+    private var rotateStartAngle = 0f
+
+    fun beginSelectionTransform() {
+        val s = _state.value
+        val pageId = s.selectedPageId ?: return
+        val content = s.contents[pageId] ?: return
+        transformPageId = pageId
+        transformOrig = content
+        transformBox = SelectionGeometry.selectionBBox(content, s.selection)
+        transformChanged = false
+    }
+
+    /** Angle (degrees) of the pointer relative to the box centre. */
+    fun beginSelectionRotation(px: Float, py: Float) {
+        beginSelectionTransform()
+        val bb = transformBox ?: return
+        rotateStartAngle = Math.toDegrees(
+            Math.atan2((py - (bb[1] + bb[3]) / 2f).toDouble(), (px - (bb[0] + bb[2]) / 2f).toDouble())
+        ).toFloat()
+    }
+
+    /**
+     * Resizes the selection from [handle] (0..3 = corners TL, TR, BR, BL;
+     * 4..7 = edges top, right, bottom, left) to the page-local pointer.
+     * Corners keep the aspect ratio, edges stretch one axis only.
+     */
+    fun selectionResize(handle: Int, px: Float, py: Float) {
+        val bb = transformBox ?: return
+        val l = bb[0]; val t = bb[1]; val r = bb[2]; val b = bb[3]
+        val w = (r - l).coerceAtLeast(1f)
+        val h = (b - t).coerceAtLeast(1f)
+        var sx = 1f
+        var sy = 1f
+        var ax = l
+        var ay = t
+        when (handle) {
+            0 -> { ax = r; ay = b; sx = (r - px) / w; sy = (b - py) / h }
+            1 -> { ax = l; ay = b; sx = (px - l) / w; sy = (b - py) / h }
+            2 -> { ax = l; ay = t; sx = (px - l) / w; sy = (py - t) / h }
+            3 -> { ax = r; ay = t; sx = (r - px) / w; sy = (py - t) / h }
+            4 -> { ax = l; ay = b; sy = (b - py) / h }
+            5 -> { ax = l; ay = t; sx = (px - l) / w }
+            6 -> { ax = l; ay = t; sy = (py - t) / h }
+            7 -> { ax = r; ay = t; sx = (r - px) / w }
+        }
+        if (handle < 4) {
+            // corners: uniform scale (dominant axis), never below 5 %
+            val u = if (abs(sx) > abs(sy)) sx else sy
+            val uniform = u.coerceAtLeast(0.05f)
+            sx = uniform
+            sy = uniform
+        } else {
+            sx = sx.coerceAtLeast(0.05f)
+            sy = sy.coerceAtLeast(0.05f)
+        }
+        applyTransform { orig ->
+            val sel = _state.value.selection
+            orig.copy(
+                strokes = orig.strokes.map { if (it.id in sel) SelectionGeometry.scaleStroke(it, sx, sy, ax, ay) else it },
+                texts = orig.texts.map { if (it.id in sel) SelectionGeometry.scaleText(it, sx, sy, ax, ay) else it },
+                images = orig.images.map { if (it.id in sel) SelectionGeometry.scaleImage(it, sx, sy, ax, ay) else it }
+            )
+        }
+    }
+
+    /** Rotates the selection so that the box "up" direction points at the pointer. */
+    fun selectionRotate(px: Float, py: Float) {
+        val bb = transformBox ?: return
+        val cx = (bb[0] + bb[2]) / 2f
+        val cy = (bb[1] + bb[3]) / 2f
+        val pointer = Math.toDegrees(Math.atan2((py - cy).toDouble(), (px - cx).toDouble())).toFloat()
+        var angle = pointer - rotateStartAngle
+        // snap to 15° steps when close (Notewise-style)
+        val snapped = Math.round(angle / 15f) * 15f
+        if (abs(angle - snapped) < 4f) angle = snapped.toFloat()
+        angle = ((angle % 360f) + 360f) % 360f
+        transformAngle.value = angle
+        applyTransform { orig ->
+            val sel = _state.value.selection
+            orig.copy(
+                strokes = orig.strokes.map { if (it.id in sel) SelectionGeometry.rotateStroke(it, angle, cx, cy) else it },
+                texts = orig.texts.map { if (it.id in sel) SelectionGeometry.rotateText(it, angle, cx, cy) else it },
+                images = orig.images.map { if (it.id in sel) SelectionGeometry.rotateImage(it, angle, cx, cy) else it }
+            )
+        }
+    }
+
+    /** Applies [transform] to the gesture-start snapshot and shows the result. */
+    private fun applyTransform(transform: (PageContentDto) -> PageContentDto) {
+        val pageId = transformPageId ?: return
+        val orig = transformOrig ?: return
+        val next = transform(orig)
+        if (next == orig) return
+        transformChanged = true
+        _state.update { s ->
+            s.copy(
+                contents = s.contents + (pageId to next),
+                versions = s.versions + (pageId to (s.versions[pageId] ?: 0L) + 1L)
+            )
+        }
+        markDirty(pageId)
+    }
+
+    /** Finishes a resize / rotation gesture: one undo step for the whole gesture. */
+    fun endSelectionTransform() {
+        val pageId = transformPageId
+        val orig = transformOrig
+        transformPageId = null
+        transformOrig = null
+        transformBox = null
+        transformAngle.value = null
+        if (pageId == null || orig == null) return
+        if (transformChanged) {
+            val now = _state.value.contents[pageId]
+            if (now != null && now != orig) pushUndo(UndoOp.ContentReplaced(pageId, orig, now))
+        }
+        transformChanged = false
     }
 
     fun deleteSelection() {
@@ -816,22 +1124,8 @@ class EditorViewModel @Inject constructor(
         val s = _state.value
         val pageId = s.selectedPageId ?: return
         val content = s.contents[pageId] ?: return
-        val off = 14f
-        val groupMap = HashMap<String, String>()
-        val strokes = content.strokes.filter { it.id in s.selection }.map {
-            val gid = if (it.groupId.isEmpty()) "" else groupMap.getOrPut(it.groupId) { noteStore.newId() }
-            it.copy(
-                id = noteStore.newId(),
-                points = it.points.map { p -> p.copy(x = p.x + off, y = p.y + off) },
-                groupId = gid
-            )
-        }
-        val texts = content.texts.filter { it.id in s.selection }.map {
-            it.copy(id = noteStore.newId(), x = it.x + off, y = it.y + off)
-        }
-        val images = content.images.filter { it.id in s.selection }.map {
-            it.copy(id = noteStore.newId(), x = it.x + off, y = it.y + off)
-        }
+        val sel = s.selection
+        val (strokes, texts, images) = rebind(content, sel, 14f, 14f)
         if (strokes.isEmpty() && texts.isEmpty() && images.isEmpty()) return
         commit(UndoOp.ContentAdded(pageId, strokes, texts, images))
         _state.update {
@@ -840,6 +1134,40 @@ class EditorViewModel @Inject constructor(
                 selectedPageId = pageId
             )
         }
+    }
+
+    /**
+     * Copies of the selected elements with fresh ids, moved by (dx, dy). Shape
+     * groups and user groups get new ids so the copies are independent objects
+     * that keep the same internal structure.
+     */
+    private fun rebind(
+        content: PageContentDto,
+        ids: Set<String>,
+        dx: Float,
+        dy: Float
+    ): Triple<List<StrokeDto>, List<TextDto>, List<ImageDto>> {
+        val groupMap = HashMap<String, String>()
+        val bundleMap = HashMap<String, String>()
+        val strokes = content.strokes.filter { it.id in ids }.map {
+            val gid = if (it.groupId.isEmpty()) "" else groupMap.getOrPut(it.groupId) { noteStore.newId() }
+            val bid = if (it.bundle.isEmpty()) "" else bundleMap.getOrPut(it.bundle) { noteStore.newId() }
+            it.copy(
+                id = noteStore.newId(),
+                points = SelectionGeometry.movePoints(it.points, dx, dy),
+                groupId = gid,
+                bundle = bid
+            )
+        }
+        val texts = content.texts.filter { it.id in ids }.map {
+            val bid = if (it.bundle.isEmpty()) "" else bundleMap.getOrPut(it.bundle) { noteStore.newId() }
+            it.copy(id = noteStore.newId(), x = it.x + dx, y = it.y + dy, bundle = bid)
+        }
+        val images = content.images.filter { it.id in ids }.map {
+            val bid = if (it.bundle.isEmpty()) "" else bundleMap.getOrPut(it.bundle) { noteStore.newId() }
+            it.copy(id = noteStore.newId(), x = it.x + dx, y = it.y + dy, bundle = bid)
+        }
+        return Triple(strokes, texts, images)
     }
 
     /** Recolors the selected ink / texts (single undo step). */
@@ -853,6 +1181,183 @@ class EditorViewModel @Inject constructor(
         val newStrokes = oldStrokes.map { it.copy(color = color) }
         val newTexts = oldTexts.map { it.copy(color = color) }
         commit(UndoOp.ItemsRecolored(pageId, oldStrokes, newStrokes, oldTexts, newTexts))
+    }
+
+    // ---- clipboard ----
+
+    fun copySelection(): Boolean {
+        val s = _state.value
+        val pageId = s.selectedPageId ?: return false
+        val content = s.contents[pageId] ?: return false
+        val sel = s.selection
+        clipboard.set(
+            ClipboardContent(
+                strokes = content.strokes.filter { it.id in sel },
+                texts = content.texts.filter { it.id in sel },
+                images = content.images.filter { it.id in sel }
+            )
+        )
+        _state.update { it.copy(hasClipboard = true) }
+        return true
+    }
+
+    fun cutSelection() {
+        if (!copySelection()) return
+        deleteSelection()
+    }
+
+    /** Pastes the clipboard onto [pageId] (default: the page in view) slightly offset. */
+    fun pasteClipboard(pageId: String? = null) {
+        val clip = clipboard.content
+        if (clip.isEmpty) return
+        val target = pageId ?: _state.value.selectedPageId ?: pageInView() ?: return
+        val sel = (clip.strokes.map { it.id } + clip.texts.map { it.id } + clip.images.map { it.id }).toSet()
+        val (strokes, texts, images) = rebind(
+            PageContentDto(strokes = clip.strokes, texts = clip.texts, images = clip.images),
+            sel, 18f, 18f
+        )
+        commit(UndoOp.ContentAdded(target, strokes, texts, images))
+        _state.update {
+            it.copy(
+                selection = (strokes.map { s -> s.id } + texts.map { t -> t.id } + images.map { i -> i.id }).toSet(),
+                selectedPageId = target
+            )
+        }
+    }
+
+    /** Page whose area contains the centre of the viewport. */
+    private fun pageInView(): String? = _state.value.pages.getOrNull(_state.value.currentPage)?.id
+
+    // ---- groups & z-order ----
+
+    /** True when every selected element belongs to the same user group. */
+    fun selectionIsGrouped(): Boolean {
+        val s = _state.value
+        val pageId = s.selectedPageId ?: return false
+        val content = s.contents[pageId] ?: return false
+        val sel = s.selection
+        val bundles = ArrayList<String>()
+        content.strokes.forEach { if (it.id in sel) bundles += it.bundle }
+        content.texts.forEach { if (it.id in sel) bundles += it.bundle }
+        content.images.forEach { if (it.id in sel) bundles += it.bundle }
+        return bundles.isNotEmpty() && bundles.all { it.isNotEmpty() && it == bundles[0] }
+    }
+
+    fun groupSelection() {
+        val s = _state.value
+        val pageId = s.selectedPageId ?: return
+        val orig = s.contents[pageId] ?: return
+        val sel = s.selection
+        if (sel.size < 2) return
+        val id = noteStore.newId()
+        val next = orig.copy(
+            strokes = orig.strokes.map { if (it.id in sel) it.copy(bundle = id) else it },
+            texts = orig.texts.map { if (it.id in sel) it.copy(bundle = id) else it },
+            images = orig.images.map { if (it.id in sel) it.copy(bundle = id) else it }
+        )
+        commit(UndoOp.ContentReplaced(pageId, orig, next))
+    }
+
+    fun ungroupSelection() {
+        val s = _state.value
+        val pageId = s.selectedPageId ?: return
+        val orig = s.contents[pageId] ?: return
+        val sel = s.selection
+        val next = orig.copy(
+            strokes = orig.strokes.map { if (it.id in sel) it.copy(bundle = "") else it },
+            texts = orig.texts.map { if (it.id in sel) it.copy(bundle = "") else it },
+            images = orig.images.map { if (it.id in sel) it.copy(bundle = "") else it }
+        )
+        commit(UndoOp.ContentReplaced(pageId, orig, next))
+    }
+
+    /** Moves the selected elements to the end (front) or the start (back) of their layers. */
+    fun reorderSelection(toFront: Boolean) {
+        val s = _state.value
+        val pageId = s.selectedPageId ?: return
+        val orig = s.contents[pageId] ?: return
+        val sel = s.selection
+        fun <T> move(list: List<T>, id: (T) -> String): List<T> {
+            val kept = list.filter { id(it) !in sel }
+            val moved = list.filter { id(it) in sel }
+            return if (toFront) kept + moved else moved + kept
+        }
+        val next = orig.copy(
+            strokes = move(orig.strokes) { it.id },
+            texts = move(orig.texts) { it.id },
+            images = move(orig.images) { it.id }
+        )
+        if (next == orig) return
+        commit(UndoOp.ContentReplaced(pageId, orig, next))
+    }
+
+    // ---- handwriting → text ----
+
+    private val _handwritingBusy = MutableStateFlow(false)
+    /** True while handwriting recognition is running. */
+    val handwritingBusy: StateFlow<Boolean> = _handwritingBusy.asStateFlow()
+
+    fun handwritingRecognitionAvailable(): Boolean = ocrEngine.isAvailable()
+
+    /** True when the selection contains handwriting (pen) strokes. */
+    fun selectionHasHandwriting(): Boolean {
+        val s = _state.value
+        val pageId = s.selectedPageId ?: return false
+        val content = s.contents[pageId] ?: return false
+        return content.strokes.any { it.id in s.selection && it.kind == LassoSettings.KIND_PEN }
+    }
+
+    /**
+     * Renders the selected handwriting to a bitmap and recognizes it with the
+     * on-device OCR engine. Returns the recognized text (null = nothing
+     * recognised); the original strokes are never modified here.
+     */
+    suspend fun recognizeSelectionHandwriting(): String? {
+        val s = _state.value
+        val pageId = s.selectedPageId ?: return null
+        val content = s.contents[pageId] ?: return null
+        val sel = s.selection
+        val strokes = content.strokes.filter { it.id in sel && it.kind == LassoSettings.KIND_PEN }
+        if (strokes.isEmpty()) return null
+        val bb = SelectionGeometry.selectionBBox(content, strokes.map { it.id }.toSet()) ?: return null
+        _handwritingBusy.value = true
+        return try {
+            val pad = 12f
+            val scale = 2.5f
+            val w = ((bb[2] - bb[0] + pad * 2) * scale).toInt().coerceIn(32, 2400)
+            val h = ((bb[3] - bb[1] + pad * 2) * scale).toInt().coerceIn(32, 2400)
+            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val canvas = android.graphics.Canvas(bmp)
+            canvas.drawColor(android.graphics.Color.WHITE)
+            canvas.translate(pad - bb[0], pad - bb[1])
+            canvas.scale(scale, scale)
+            strokes.forEach { st ->
+                PagePainter.drawPreviewStroke(
+                    canvas, st.copy(color = 0xFF111111, size = max(st.size, 1.6f), alpha = 255)
+                )
+            }
+            ocrEngine.recognizeText(bmp).also { bmp.recycle() }
+        } finally {
+            _handwritingBusy.value = false
+        }
+    }
+
+    /** Bounds of the current selection (page-local) or null. */
+    fun selectionBounds(): FloatArray? {
+        val s = _state.value
+        val pageId = s.selectedPageId ?: return null
+        val content = s.contents[pageId] ?: return null
+        return SelectionGeometry.selectionBBox(content, s.selection)
+    }
+
+    fun updateLassoSettings(settings: LassoSettings) {
+        _state.update { it.copy(lassoSettings = settings) }
+        persistToolSettings()
+    }
+
+    fun setHighlighterStraight(enabled: Boolean) {
+        _state.update { it.copy(hlStraight = enabled) }
+        persistToolSettings()
     }
 
     /** Renders a low-res PDF page for the thumbnails sidebar (LRU-cached). */
@@ -1458,6 +1963,7 @@ class EditorViewModel @Inject constructor(
             is UndoOp.ItemsRecolored -> applyRecolor(
                 op.pageId, op.oldStrokes, op.newStrokes, op.oldTexts, op.newTexts
             )
+            is UndoOp.ContentReplaced -> replaceContent(op.pageId, op.new)
         }
     }
 
@@ -1502,7 +2008,18 @@ class EditorViewModel @Inject constructor(
             is UndoOp.ItemsRecolored -> applyRecolor(
                 op.pageId, op.newStrokes, op.oldStrokes, op.newTexts, op.oldTexts
             )
+            is UndoOp.ContentReplaced -> replaceContent(op.pageId, op.old)
         }
+    }
+
+    private fun replaceContent(pageId: String, content: PageContentDto) {
+        _state.update { s ->
+            s.copy(
+                contents = s.contents + (pageId to content),
+                versions = s.versions + (pageId to (s.versions[pageId] ?: 0L) + 1L)
+            )
+        }
+        markDirty(pageId)
     }
 
     // ---------------- content mutations ----------------
