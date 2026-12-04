@@ -3,16 +3,18 @@ package com.nanote.app.ink
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorFilter
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Picture
 import android.graphics.PorterDuff
-import android.graphics.PorterDuffXfermode
+import android.graphics.PorterDuffColorFilter
 import android.graphics.RectF
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import com.nanote.app.data.db.PageEntity
+import com.nanote.app.domain.ImageDto
 import com.nanote.app.domain.PageContentDto
 import com.nanote.app.domain.PageTemplate
 import com.nanote.app.domain.StrokeDto
@@ -21,9 +23,28 @@ import com.nanote.app.ink.ShapeGeometry
 import com.nanote.app.domain.InkTool
 
 /**
+ * Draws the page background (paper / template or a PDF page plus the images
+ * that sit beneath the ink). [tint] is an optional colour filter applied to
+ * every pixel of the base — used by the highlighter to re-draw the base
+ * through a multiply filter inside the marker region.
+ */
+fun interface PageBaseDrawer {
+    fun draw(canvas: Canvas, tint: ColorFilter?)
+}
+
+/**
  * Paints a page (template + ink + texts + images) onto an android.graphics
  * Canvas. Pages are cached as android.graphics.Picture objects which stay
  * vector-crisp at every zoom level and redraw in a single native call.
+ *
+ * Highlighters are rendered as a *true* marker tint without destination-reading
+ * blend modes (MULTIPLY layers render the whole page black on several GPU /
+ * driver combinations and on older hardware canvases). The marker region is used
+ * as a clip and the page base is re-drawn inside it through a MULTIPLY colour
+ * filter — colour filters act on the source pixels only and are supported by
+ * every canvas backend (GPU, software and recorded pictures). The result is
+ * identical to a real marker: the paper gets tinted, printed text stays dark
+ * and overlapping strokes of the same colour never stack.
  */
 object PagePainter {
 
@@ -34,13 +55,48 @@ object PagePainter {
     /** Legacy default alpha for highlighter strokes saved before opacity was configurable. */
     const val LEGACY_HIGHLIGHTER_ALPHA = 100
 
-    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeJoin = Paint.Join.ROUND
-        strokeCap = Paint.Cap.ROUND
+    /**
+     * Paints are per thread: pictures are recorded from the UI thread and from
+     * IO threads (thumbnails, export) at the same time and android.graphics.Paint
+     * is not thread safe.
+     */
+    private class Paints {
+        val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeJoin = Paint.Join.ROUND
+            strokeCap = Paint.Cap.ROUND
+        }
+        val fill = Paint().apply { color = Color.WHITE }
+        val line = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFFC8D3E2.toInt()
+            strokeWidth = 0.7f
+            style = Paint.Style.STROKE
+        }
+        val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFFA9B8CE.toInt()
+            style = Paint.Style.FILL
+        }
+        val bitmap = Paint().apply { isFilterBitmap = true }
+        val text = TextPaint(TextPaint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK }
+        val fillShape = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            strokeJoin = Paint.Join.ROUND
+        }
+        /** Stroke-to-outline conversion for the marker region. */
+        val outline = Paint().apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.SQUARE
+            strokeJoin = Paint.Join.ROUND
+        }
     }
 
-    private val fillPaint = Paint().apply { color = Color.WHITE }
+    private val paints = ThreadLocal<Paints>()
+
+    private val p: Paints
+        get() = paints.get() ?: Paints().also { paints.set(it) }
+
+    /** A bitmap placed on the page beneath the ink (image element or PDF page). */
+    private class BaseImage(val bmp: Bitmap?, val path: String, val x: Float, val y: Float, val w: Float, val h: Float)
 
     /** Paper background colors offered for note pages. */
     val paperColors = listOf(
@@ -52,53 +108,35 @@ object PagePainter {
         0xFFECFDF5L  // light mint
     )
 
-    private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFFC8D3E2.toInt()
-        strokeWidth = 0.7f
-        style = Paint.Style.STROKE
-    }
-
-    private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFFA9B8CE.toInt()
-        style = Paint.Style.FILL
-    }
-
-    private val bitmapPaint = Paint().apply { isFilterBitmap = true }
-
-    private val textPaint = TextPaint(TextPaint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK }
-
-    private val fillShapePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-        strokeJoin = Paint.Join.ROUND
-    }
-
-    private val layerPaint = Paint()
-
-    fun drawTemplate(canvas: Canvas, page: PageEntity) {
+    fun drawTemplate(canvas: Canvas, page: PageEntity, tint: ColorFilter? = null) {
         val w = page.width
         val h = page.height
         if (page.pdfPageIndex >= 0) return // PDF pages draw their bitmap instead
-        fillPaint.color = if (page.hasBgColor) page.bgColor.toInt() else Color.WHITE
-        canvas.drawRect(0f, 0f, w, h, fillPaint)
+        p.fill.colorFilter = tint
+        p.fill.color = if (page.hasBgColor) page.bgColor.toInt() else Color.WHITE
+        canvas.drawRect(0f, 0f, w, h, p.fill)
+        p.fill.colorFilter = null
         val template = runCatching { PageTemplate.valueOf(page.template) }.getOrNull() ?: return
+        p.line.colorFilter = tint
+        p.dot.colorFilter = tint
         when (template) {
             PageTemplate.BLANK -> Unit
             PageTemplate.LINED -> {
                 var y = LINE_GAP
                 while (y < h - 8f) {
-                    canvas.drawLine(MARGIN, y, w - MARGIN, y, linePaint)
+                    canvas.drawLine(MARGIN, y, w - MARGIN, y, p.line)
                     y += LINE_GAP
                 }
             }
             PageTemplate.GRID -> {
                 var x = GRID
                 while (x < w) {
-                    canvas.drawLine(x, MARGIN, x, h - MARGIN, linePaint)
+                    canvas.drawLine(x, MARGIN, x, h - MARGIN, p.line)
                     x += GRID
                 }
                 var y = GRID
                 while (y < h) {
-                    canvas.drawLine(MARGIN, y, w - MARGIN, y, linePaint)
+                    canvas.drawLine(MARGIN, y, w - MARGIN, y, p.line)
                     y += GRID
                 }
             }
@@ -107,59 +145,91 @@ object PagePainter {
                 while (y < h - 4f) {
                     var x = GRID
                     while (x < w - 4f) {
-                        canvas.drawCircle(x, y, 1.1f, dotPaint)
+                        canvas.drawCircle(x, y, 1.1f, p.dot)
                         x += GRID
                     }
                     y += GRID
                 }
             }
         }
+        p.line.colorFilter = null
+        p.dot.colorFilter = null
     }
 
     /**
-     * Draws the ink layer: images, highlighters (as flat marker layers),
+     * Base drawer for a page: paper background (or the PDF page bitmap) plus
+     * the images stored on the page, i.e. exactly what lies beneath the ink.
+     */
+    fun pageBase(
+        page: PageEntity,
+        pdfBitmap: Bitmap?,
+        images: List<ImageDto> = emptyList(),
+        imageLoader: (String) -> Bitmap? = { null }
+    ): PageBaseDrawer {
+        val beneath = ArrayList<BaseImage>(images.size + 1)
+        if (pdfBitmap != null) beneath += BaseImage(pdfBitmap, "", 0f, 0f, page.width, page.height)
+        images.forEach { beneath += BaseImage(null, it.path, it.x, it.y, it.w, it.h) }
+        return PageBaseDrawer { canvas, tint ->
+            if (pdfBitmap != null) {
+                p.fill.colorFilter = tint
+                p.fill.color = if (page.hasBgColor) page.bgColor.toInt() else Color.WHITE
+                canvas.drawRect(0f, 0f, page.width, page.height, p.fill)
+                p.fill.colorFilter = null
+            } else {
+                drawTemplate(canvas, page, tint)
+            }
+            drawBaseImages(canvas, beneath, tint, imageLoader)
+        }
+    }
+
+    private fun drawBaseImages(
+        canvas: Canvas,
+        images: List<BaseImage>,
+        tint: ColorFilter?,
+        imageLoader: (String) -> Bitmap?
+    ) {
+        if (images.isEmpty()) return
+        p.bitmap.colorFilter = tint
+        images.forEach { img ->
+            val bmp = img.bmp ?: imageLoader(img.path)
+            if (bmp != null) {
+                canvas.drawBitmap(
+                    bmp, null,
+                    RectF(img.x, img.y, img.x + img.w, img.y + img.h),
+                    p.bitmap
+                )
+            }
+        }
+        p.bitmap.colorFilter = null
+    }
+
+    /**
+     * Draws the ink layer: images, highlighters (as flat marker tints),
      * pen strokes, shape outlines and text elements.
      *
-     * @param multiplyHighlighter when true highlighter layers are composited with
-     * MULTIPLY blending, exactly like a real marker: the ink tints the paper but
-     * never hides the text underneath, and overlapping strokes of the same color
-     * keep a single, constant density.
+     * @param base draws what lies beneath the ink. When given, highlighters are
+     * rendered as a true multiply tint of that base (the marker never hides
+     * printed text and overlapping strokes never stack). When null (exporting
+     * an ink-only overlay onto a PDF page) the highlighters fall back to a flat
+     * translucent fill of their merged region.
      */
     fun drawInkOnly(
         canvas: Canvas,
         content: PageContentDto,
         imageLoader: (String) -> Bitmap?,
-        multiplyHighlighter: Boolean = true
+        base: PageBaseDrawer? = null
     ) {
-        content.images.forEach { img ->
-            val bmp = imageLoader(img.path)
-            if (bmp != null) {
-                canvas.drawBitmap(
-                    bmp, null,
-                    RectF(img.x, img.y, img.x + img.w, img.y + img.h),
-                    bitmapPaint
-                )
-            }
-        }
+        drawImages(canvas, content.images, imageLoader)
         val highlighters = content.strokes.filter { it.tool == InkTool.HIGHLIGHTER }
         if (highlighters.isNotEmpty()) {
-            // One layer per (color, opacity) group: inside the layer the strokes
-            // are painted fully opaque, so self-overlaps never stack, and the
-            // layer's alpha is applied exactly once when it is composited.
+            // One tint per (color, opacity) group: the strokes are merged into a
+            // single region, so self-overlaps never stack and the tint is applied
+            // exactly once.
             highlighters
                 .groupBy { it.color to highlighterAlpha(it) }
                 .forEach { (key, strokes) ->
-                    layerPaint.reset()
-                    layerPaint.alpha = key.second
-                    if (multiplyHighlighter) {
-                        layerPaint.xfermode = PorterDuffXfermode(PorterDuff.Mode.MULTIPLY)
-                    }
-                    val sc = canvas.saveLayer(null, layerPaint)
-                    strokePaint.color = key.first.toInt()
-                    strokePaint.alpha = 255
-                    strokePaint.xfermode = null
-                    strokes.forEach { drawHighlighterPath(canvas, it) }
-                    canvas.restoreToCount(sc)
+                    val region = markerRegion(strokes) ?: return@forEach
+                    drawMarkerTint(canvas, region, key.first.toInt(), key.second, base)
                 }
         }
         // Filled shape interiors first, then everything else on top.
@@ -174,67 +244,126 @@ object PagePainter {
         content.texts.forEach { drawText(canvas, it) }
     }
 
+    private fun drawImages(canvas: Canvas, images: List<ImageDto>, imageLoader: (String) -> Bitmap?) {
+        if (images.isEmpty()) return
+        images.forEach { img ->
+            val bmp = imageLoader(img.path)
+            if (bmp != null) {
+                canvas.drawBitmap(
+                    bmp, null,
+                    RectF(img.x, img.y, img.x + img.w, img.y + img.h),
+                    p.bitmap
+                )
+            }
+        }
+    }
+
     fun drawPageContent(
         canvas: Canvas,
         page: PageEntity,
         content: PageContentDto,
         imageLoader: (String) -> Bitmap?,
-        multiplyHighlighter: Boolean = true
+        base: PageBaseDrawer? = pageBase(page, null, content.images, imageLoader)
     ) {
         drawTemplate(canvas, page)
-        drawInkOnly(canvas, content, imageLoader, multiplyHighlighter)
+        drawInkOnly(canvas, content, imageLoader, base)
     }
 
     private fun highlighterAlpha(stroke: StrokeDto): Int =
         if (stroke.alpha in 1..254) stroke.alpha else LEGACY_HIGHLIGHTER_ALPHA
 
-    /** Opaque flat-marker path (no blending of its own; the layer handles alpha). */
-    private fun drawHighlighterPath(canvas: Canvas, stroke: StrokeDto) {
-        if (stroke.points.isEmpty()) return
-        strokePaint.strokeCap = Paint.Cap.SQUARE
-        strokePaint.strokeJoin = Paint.Join.ROUND
-        strokePaint.strokeWidth = stroke.size
-        val path = Path()
-        InkGeometry.smoothPath(stroke.points, path)
-        canvas.drawPath(path, strokePaint)
+    /**
+     * Union of the marker footprints of [strokes]. Stroke outlines are
+     * converted to fill paths and merged with a boolean path union so that
+     * overlapping strokes form one region (a plain winding path would cancel
+     * out where two outlines of opposite direction overlap).
+     */
+    private fun markerRegion(strokes: List<StrokeDto>): Path? {
+        val outline = p.outline
+        val scratch = Path()
+        var region: Path? = null
+        strokes.forEach { stroke ->
+            if (stroke.points.isEmpty()) return@forEach
+            outline.strokeWidth = stroke.size
+            scratch.rewind()
+            InkGeometry.smoothPath(stroke.points, scratch)
+            val foot = Path()
+            if (!outline.getFillPath(scratch, foot) || foot.isEmpty) return@forEach
+            val cur = region
+            region = when {
+                cur == null -> foot
+                cur.op(foot, Path.Op.UNION) -> cur
+                else -> Path(cur).apply { addPath(foot) }
+            }
+        }
+        return region
     }
 
-    fun drawStroke(canvas: Canvas, stroke: StrokeDto) {
+    /**
+     * Draws the highlighter tint: the marker region becomes the clip and the
+     * page base is re-drawn through a MULTIPLY colour filter with the factor
+     * k = (1 - a) + a * color, which is exactly the marker arithmetic for an
+     * opaque base (base * (1 - a) + base * color * a).
+     */
+    private fun drawMarkerTint(
+        canvas: Canvas,
+        region: Path,
+        color: Int,
+        alpha: Int,
+        base: PageBaseDrawer?
+    ) {
+        if (base != null) {
+            val filter = PorterDuffColorFilter(markerTintOnWhite(color, alpha), PorterDuff.Mode.MULTIPLY)
+            val sc = canvas.save()
+            canvas.clipPath(region)
+            base.draw(canvas, filter)
+            canvas.restoreToCount(sc)
+        } else {
+            // No base available (ink-only overlay): flat translucent marker.
+            p.fillShape.color = color
+            p.fillShape.alpha = alpha.coerceIn(0, 255)
+            canvas.drawPath(region, p.fillShape)
+        }
+    }
+
+    /** Colour a marker with [color]/[alpha] produces over white paper. */
+    fun markerTintOnWhite(color: Int, alpha: Int): Int {
+        val a = alpha.coerceIn(0, 255) / 255f
+        fun ch(c: Int) = (255f * (1f - a) + c * a + 0.5f).toInt().coerceIn(0, 255)
+        return Color.rgb(ch(Color.red(color)), ch(Color.green(color)), ch(Color.blue(color)))
+    }
+
+    /** Live stroke being drawn right now (pen, highlighter or shape outline). */
+    fun drawStroke(canvas: Canvas, stroke: StrokeDto, base: PageBaseDrawer? = null) {
         if (stroke.points.isEmpty()) return
-        strokePaint.color = stroke.color.toInt()
-        strokePaint.xfermode = null
+        val paint = p.stroke
+        paint.color = stroke.color.toInt()
+        paint.xfermode = null
         when (stroke.tool) {
             InkTool.HIGHLIGHTER -> {
-                // Live highlighter: own layer so the stroke being drawn right now
-                // behaves exactly like the committed ones (no density stacking).
-                layerPaint.reset()
-                layerPaint.alpha = highlighterAlpha(stroke)
-                layerPaint.xfermode = PorterDuffXfermode(PorterDuff.Mode.MULTIPLY)
-                val sc = canvas.saveLayer(null, layerPaint)
-                strokePaint.alpha = 255
-                drawHighlighterPath(canvas, stroke)
-                canvas.restoreToCount(sc)
+                val region = markerRegion(listOf(stroke)) ?: return
+                drawMarkerTint(canvas, region, stroke.color.toInt(), highlighterAlpha(stroke), base)
             }
             InkTool.SHAPE -> {
                 // Constant-width opaque outline of a geometric shape.
-                strokePaint.strokeCap = Paint.Cap.ROUND
-                strokePaint.strokeJoin = Paint.Join.ROUND
-                strokePaint.alpha = 255
-                strokePaint.strokeWidth = stroke.size
+                paint.strokeCap = Paint.Cap.ROUND
+                paint.strokeJoin = Paint.Join.ROUND
+                paint.alpha = 255
+                paint.strokeWidth = stroke.size
                 val path = Path()
                 ShapeGeometry.appendPolyline(stroke.points, path, close = false)
-                canvas.drawPath(path, strokePaint)
+                canvas.drawPath(path, paint)
             }
             "PEN_FOUNTAIN", "PEN_BRUSH", "PEN_PENCIL" -> drawVariableStroke(canvas, stroke)
             else -> {
                 // Ballpoint: light pressure response, constant round caps.
-                strokePaint.strokeCap = Paint.Cap.ROUND
-                strokePaint.strokeJoin = Paint.Join.ROUND
-                strokePaint.alpha = 255
-                strokePaint.strokeWidth = InkGeometry.strokeWidth(stroke)
+                paint.strokeCap = Paint.Cap.ROUND
+                paint.strokeJoin = Paint.Join.ROUND
+                paint.alpha = 255
+                paint.strokeWidth = InkGeometry.strokeWidth(stroke)
                 val path = Path()
                 InkGeometry.smoothPath(stroke.points, path)
-                canvas.drawPath(path, strokePaint)
+                canvas.drawPath(path, paint)
             }
         }
     }
@@ -242,11 +371,11 @@ object PagePainter {
     /** Translucent interior polygon of a geometric shape. */
     fun drawShapeFill(canvas: Canvas, stroke: StrokeDto) {
         if (stroke.points.size < 3) return
-        fillShapePaint.color = stroke.color.toInt()
-        fillShapePaint.alpha = if (stroke.alpha in 1..255) stroke.alpha else 90
+        p.fillShape.color = stroke.color.toInt()
+        p.fillShape.alpha = if (stroke.alpha in 1..255) stroke.alpha else 90
         val path = Path()
         ShapeGeometry.appendPolyline(stroke.points, path, close = true)
-        canvas.drawPath(path, fillShapePaint)
+        canvas.drawPath(path, p.fillShape)
     }
 
     /**
@@ -260,13 +389,14 @@ object PagePainter {
         val isBrush = stroke.tool == "PEN_BRUSH"
         val isPencil = stroke.tool == "PEN_PENCIL"
         val alpha = if (isPencil) 210 else 255
-        strokePaint.strokeCap = Paint.Cap.ROUND
-        strokePaint.strokeJoin = Paint.Join.ROUND
-        strokePaint.alpha = alpha
+        val paint = p.stroke
+        paint.strokeCap = Paint.Cap.ROUND
+        paint.strokeJoin = Paint.Join.ROUND
+        paint.alpha = alpha
         if (pts.size == 1) {
-            strokePaint.strokeWidth = widthFor(pts[0].p, base, isBrush, isPencil)
-            val p = pts[0]
-            canvas.drawPoint(p.x, p.y, strokePaint)
+            paint.strokeWidth = widthFor(pts[0].p, base, isBrush, isPencil)
+            val pt = pts[0]
+            canvas.drawPoint(pt.x, pt.y, paint)
             return
         }
         var lastWidth = widthFor(pts[0].p, base, isBrush, isPencil)
@@ -274,44 +404,34 @@ object PagePainter {
             val a = pts[i - 1]
             val b = pts[i]
             val w = widthFor(b.p, base, isBrush, isPencil)
-            strokePaint.strokeWidth = (lastWidth + w) / 2f
-            canvas.drawLine(a.x, a.y, b.x, b.y, strokePaint)
+            paint.strokeWidth = (lastWidth + w) / 2f
+            canvas.drawLine(a.x, a.y, b.x, b.y, paint)
             lastWidth = w
         }
     }
 
     private fun widthFor(pressure: Float, base: Float, brush: Boolean, pencil: Boolean): Float {
-        val p = pressure.coerceIn(0f, 1f)
+        val pr = pressure.coerceIn(0f, 1f)
         return when {
-            brush -> base * (0.22f + 1.5f * p)          // strong response
-            pencil -> base * (0.5f + 0.4f * p)           // thin, consistent
-            else -> base * (0.35f + 1.05f * p)           // fountain
+            brush -> base * (0.22f + 1.5f * pr)          // strong response
+            pencil -> base * (0.5f + 0.4f * pr)           // thin, consistent
+            else -> base * (0.35f + 1.05f * pr)           // fountain
         }.coerceAtLeast(0.4f)
     }
 
-    /** Non-annotating variant used for previews: draws with an explicit alpha. */
+    /** Non-annotating variant used for previews (tool settings panel). */
     fun drawPreviewStroke(canvas: Canvas, stroke: StrokeDto) {
         if (stroke.points.isEmpty()) return
         val path = Path()
         InkGeometry.smoothPath(stroke.points, path)
-        strokePaint.color = stroke.color.toInt()
-        strokePaint.strokeCap = if (stroke.tool == InkTool.HIGHLIGHTER) Paint.Cap.SQUARE else Paint.Cap.ROUND
-        strokePaint.strokeJoin = Paint.Join.ROUND
-        strokePaint.xfermode = null
-        strokePaint.alpha = if (stroke.alpha in 1..254) stroke.alpha else 255
-        strokePaint.strokeWidth = stroke.size
-        if (stroke.tool == InkTool.HIGHLIGHTER) {
-            // same marker look as on the page
-            layerPaint.reset()
-            layerPaint.alpha = strokePaint.alpha
-            layerPaint.xfermode = PorterDuffXfermode(PorterDuff.Mode.MULTIPLY)
-            val sc = canvas.saveLayer(null, layerPaint)
-            strokePaint.alpha = 255
-            canvas.drawPath(path, strokePaint)
-            canvas.restoreToCount(sc)
-        } else {
-            canvas.drawPath(path, strokePaint)
-        }
+        val paint = p.stroke
+        paint.color = stroke.color.toInt()
+        paint.strokeCap = if (stroke.tool == InkTool.HIGHLIGHTER) Paint.Cap.SQUARE else Paint.Cap.ROUND
+        paint.strokeJoin = Paint.Join.ROUND
+        paint.xfermode = null
+        paint.alpha = if (stroke.alpha in 1..254) stroke.alpha else 255
+        paint.strokeWidth = stroke.size
+        canvas.drawPath(path, paint)
     }
 
     fun drawText(canvas: Canvas, t: TextDto) {
@@ -323,11 +443,12 @@ object PagePainter {
     }
 
     fun buildTextLayout(t: TextDto): StaticLayout {
-        textPaint.color = t.color.toInt()
-        textPaint.textSize = t.size
+        val tp = p.text
+        tp.color = t.color.toInt()
+        tp.textSize = t.size
         return StaticLayout.Builder.obtain(
             t.text, 0, t.text.length,
-            textPaint, t.width.toInt().coerceAtLeast(8)
+            tp, t.width.toInt().coerceAtLeast(8)
         )
             .setAlignment(Layout.Alignment.ALIGN_NORMAL)
             .setLineSpacing(0f, 1.15f)
@@ -351,18 +472,9 @@ object PagePainter {
             page.width.toInt().coerceAtLeast(1),
             page.height.toInt().coerceAtLeast(1)
         )
-        if (pdfBitmap != null) {
-            fillPaint.color = if (page.hasBgColor) page.bgColor.toInt() else Color.WHITE
-            canvas.drawRect(0f, 0f, page.width, page.height, fillPaint)
-            canvas.drawBitmap(
-                pdfBitmap, null,
-                RectF(0f, 0f, page.width, page.height),
-                bitmapPaint
-            )
-        } else {
-            drawTemplate(canvas, page)
-        }
-        drawInkOnly(canvas, content, imageLoader)
+        val base = pageBase(page, pdfBitmap, content.images, imageLoader)
+        base.draw(canvas, null)
+        drawInkOnly(canvas, content, imageLoader, base)
         picture.endRecording()
         return picture
     }

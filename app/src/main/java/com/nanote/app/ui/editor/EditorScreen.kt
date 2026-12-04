@@ -3,6 +3,11 @@ package com.nanote.app.ui.editor
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,8 +22,11 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -29,6 +37,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
@@ -54,6 +65,8 @@ fun EditorScreen(
     val state by vm.state.collectAsStateWithLifecycle()
     val liveStroke by vm.liveStroke.collectAsStateWithLifecycle()
     val liveLasso by vm.liveLasso.collectAsStateWithLifecycle()
+    val laserTrail by vm.laserTrail.collectAsStateWithLifecycle()
+    val laserDrawing by vm.laserDrawing.collectAsStateWithLifecycle()
     val textSelection by vm.textSelection.collectAsStateWithLifecycle()
     val ocrState by vm.ocrState.collectAsStateWithLifecycle()
     val ocrPrompt by vm.ocrPrompt.collectAsStateWithLifecycle()
@@ -112,7 +125,11 @@ fun EditorScreen(
             onVisiblePages = vm::onVisiblePagesChanged,
             onCurrentPage = vm::setCurrentPage,
             onZoom = vm::reportZoom,
-            imageDecoder = { rel -> vm.decodeImage(rel) }
+            imageDecoder = { rel -> vm.decodeImage(rel) },
+            laserBegin = vm::laserBegin,
+            laserMove = vm::laserMove,
+            laserEnd = vm::laserEnd,
+            laserClear = vm::laserClear
         )
     }
 
@@ -176,8 +193,21 @@ fun EditorScreen(
                         liveStroke = liveStroke,
                         liveLasso = liveLasso,
                         textSelectionActive = textSelection != null,
+                        laserTrail = laserTrail,
+                        laserDrawing = laserDrawing,
+                        laserDurationSec = state.laserDurationSec,
                         callbacks = callbacks,
                         modifier = Modifier.fillMaxSize()
+                    )
+
+                    // Floating page counter at the far right, shown while flipping pages.
+                    PageIndicatorChip(
+                        current = state.currentPage + 1,
+                        total = state.pages.size,
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .windowInsetsPadding(WindowInsets.statusBars)
+                            .padding(end = 6.dp)
                     )
 
                     // Text selection overlay (bands + handles + action menu + OCR)
@@ -292,6 +322,7 @@ fun EditorScreen(
                         onApplyPreset = vm::applyPenPreset,
                         onDeletePreset = vm::deletePenPreset,
                         onToolbarOrderChange = vm::setToolbarTools,
+                        onLaserDurationChange = vm::setLaserDuration,
                         modifier = dockModifier
                     )
 
@@ -399,5 +430,57 @@ fun EditorScreen(
                 editPair = null
             }
         )
+    }
+}
+
+/**
+ * Small semi-transparent page counter floating at the far right of the
+ * workspace. It appears while the user flips through pages (current page
+ * changes) and fades away after a short pause.
+ */
+@Composable
+private fun PageIndicatorChip(current: Int, total: Int, modifier: Modifier = Modifier) {
+    if (total <= 1) return
+    var visible by remember { mutableStateOf(false) }
+    LaunchedEffect(current, total) {
+        visible = true
+        kotlinx.coroutines.delay(1600)
+        visible = false
+    }
+    val desc = stringResource(R.string.page_of_pages, current, total)
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn() + slideInHorizontally { it / 2 },
+        exit = fadeOut() + slideOutHorizontally { it / 2 },
+        modifier = modifier
+    ) {
+        Surface(
+            shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
+            border = androidx.compose.foundation.BorderStroke(
+                1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+            ),
+            shadowElevation = 4.dp,
+            modifier = Modifier.semantics { contentDescription = desc }
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    text = current.toString(),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1
+                )
+                Text(
+                    text = stringResource(R.string.page_of_total, total),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1
+                )
+            }
+        }
     }
 }

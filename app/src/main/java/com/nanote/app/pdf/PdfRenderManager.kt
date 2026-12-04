@@ -82,6 +82,9 @@ class PdfRenderManager @Inject constructor(
                 cache.get(key)?.let { return@withLock it }
                 val temporary = openPath != file.absolutePath
                 try {
+                    // Bind the renderer to the requested file (thumbnails are
+                    // rendered without a prior open() call).
+                    ensureOpenLocked(file)
                     val r = renderer ?: return@withLock null
                     r.openPage(index).use { page ->
                         val scale = targetWidthPx.toFloat() / page.width.coerceAtLeast(1)
@@ -123,6 +126,7 @@ class PdfRenderManager @Inject constructor(
         renderer = null
         pfd = null
         openPath = null
-        cache.evictAll()
+        // The bitmap cache is keyed by file path + page + width, so it stays
+        // valid across renderer re-opens (no eviction needed).
     }
 }

@@ -54,8 +54,13 @@ data class EditorUiState(
     val penConfigs: Map<Tool, PenConfig> = mapOf(
         Tool.PEN to PenConfig(0xFF2563EB, 2.4f, PenType.BALLPOINT),
         Tool.HIGHLIGHTER to PenConfig(0xFFFFE066, 16f, PenType.BALLPOINT, 0.42f),
+        Tool.LASER to PenConfig(0xFFFF453A, 6f, PenType.BALLPOINT),
         Tool.ERASER to PenConfig(0xFF000000, 14f, PenType.BALLPOINT, 0.42f, EraserMode.STROKE)
     ),
+    /** Seconds the laser trail stays on screen after the pointer stops. */
+    val laserDurationSec: Int = 3,
+    /** Toolbar schema version of the persisted settings (see ToolSettings.toolbarVersion). */
+    val toolbarVersion: Int = 0,
     /** User-customized order of tools shown in the floating toolbar. */
     val toolbarTools: List<String> = ToolSettings.DEFAULT_TOOLBAR,
     /** Saved pen presets. */
@@ -150,6 +155,10 @@ class EditorViewModel @Inject constructor(
 
     /** Live stroke being drawn right now (pen/highlighter). */
     val liveStroke = MutableStateFlow<StrokeDto?>(null)
+    /** Live laser pointer trail in content coordinates (null = nothing on screen). */
+    val laserTrail = MutableStateFlow<List<InkPoint>?>(null)
+    /** True while the pointer is down with the laser tool. */
+    val laserDrawing = MutableStateFlow(false)
     /** Live lasso polygon while lassoing. */
     val liveLasso = MutableStateFlow<List<InkPoint>?>(null)
     /** Active text selection (real words, draggable handles). */
@@ -186,6 +195,7 @@ class EditorViewModel @Inject constructor(
         }
         viewModelScope.launch {
             // Restore persisted tool settings (pen types, colors, presets, toolbar order).
+            settingsRepo.migrateToolSettings()
             settingsRepo.toolSettings.collect { ts ->
                 if (!_state.value.settingsLoaded) {
                     _state.update { s ->
@@ -198,12 +208,15 @@ class EditorViewModel @Inject constructor(
                                 Tool.HIGHLIGHTER to PenConfig(
                                     ts.hlColor, ts.hlSize, PenType.BALLPOINT, ts.hlOpacity
                                 ),
+                                Tool.LASER to PenConfig(ts.laserColor, ts.laserSize, PenType.BALLPOINT),
                                 Tool.ERASER to PenConfig(
                                     0xFF000000, ts.eraserSize, PenType.BALLPOINT, 0.42f,
                                     if (ts.eraserPrecise) EraserMode.PRECISE else EraserMode.STROKE
                                 )
                             ),
+                            laserDurationSec = ts.laserDurationSec.coerceIn(1, 30),
                             toolbarTools = ts.toolbarTools,
+                            toolbarVersion = ts.toolbarVersion,
                             penPresets = ts.penPresets,
                             favoriteColors = ts.favoriteColors,
                             shapeConfig = ts.shape,
@@ -352,6 +365,7 @@ class EditorViewModel @Inject constructor(
 
     fun setTool(tool: Tool) {
         if (tool != Tool.TEXT_SELECT) clearTextSelection()
+        if (tool != Tool.LASER) laserClear()
         _state.update {
             it.copy(
                 tool = tool,
@@ -407,6 +421,7 @@ class EditorViewModel @Inject constructor(
         val pen = s.penConfigs[Tool.PEN] ?: PenConfig()
         val hl = s.penConfigs[Tool.HIGHLIGHTER] ?: PenConfig(0xFFFFE066, 16f)
         val er = s.penConfigs[Tool.ERASER] ?: PenConfig(0xFF000000, 14f)
+        val laser = s.penConfigs[Tool.LASER] ?: PenConfig(0xFFFF453A, 6f)
         return ToolSettings(
             penColor = pen.color,
             penSize = pen.size,
@@ -420,7 +435,11 @@ class EditorViewModel @Inject constructor(
             favoriteColors = s.favoriteColors,
             toolbarTools = s.toolbarTools,
             shape = s.shapeConfig,
-            shapePresets = s.shapePresets
+            shapePresets = s.shapePresets,
+            laserColor = laser.color,
+            laserSize = laser.size,
+            laserDurationSec = s.laserDurationSec,
+            toolbarVersion = ToolSettings.TOOLBAR_VERSION
         )
     }
 
@@ -528,6 +547,52 @@ class EditorViewModel @Inject constructor(
     fun strokeCancel() {
         liveStroke.value = null
         currentStrokePageId = null
+    }
+
+    // ---------------- laser pointer (never persisted) ----------------
+
+    private val laserPoints = ArrayList<InkPoint>(512)
+
+    /** Starts a laser trail at [point] (content coordinates). */
+    fun laserBegin(point: InkPoint) {
+        laserPoints.clear()
+        laserPoints.add(point)
+        laserDrawing.value = true
+        laserTrail.value = laserPoints.toList()
+    }
+
+    /** Extends the laser trail. The trail is published as an immutable copy so
+     *  the canvas never reads a list the gesture handler is mutating. */
+    fun laserMove(point: InkPoint) {
+        if (!laserDrawing.value) return
+        val last = laserPoints.lastOrNull()
+        if (last != null) {
+            val dx = point.x - last.x
+            val dy = point.y - last.y
+            if (dx * dx + dy * dy < 0.25f) return
+        }
+        laserPoints.add(point)
+        // Keep very long presentations cheap: trim the oldest points of an
+        // extremely long trail (the head of the trail is what matters).
+        if (laserPoints.size > 3000) laserPoints.subList(0, 1000).clear()
+        laserTrail.value = laserPoints.toList()
+    }
+
+    /** Pointer lifted: the trail stays for [EditorUiState.laserDurationSec] seconds, then fades. */
+    fun laserEnd() {
+        laserDrawing.value = false
+    }
+
+    /** Removes the trail from the screen immediately. */
+    fun laserClear() {
+        laserPoints.clear()
+        laserDrawing.value = false
+        laserTrail.value = null
+    }
+
+    fun setLaserDuration(seconds: Int) {
+        _state.update { it.copy(laserDurationSec = seconds.coerceIn(1, 30)) }
+        persistToolSettings()
     }
 
     /**
@@ -1123,16 +1188,18 @@ class EditorViewModel @Inject constructor(
             if (sorted.isEmpty()) return@launch
             if (pages.size - sorted.size < 1) return@launch
             val removed = ArrayList<Pair<PageEntity, Int>>()
+            val removedIds = sorted.mapNotNull { pages.getOrNull(it)?.id }.toSet()
             sorted.forEach { idx ->
                 val page = pages[idx]
                 repo.deletePageEntity(page)
                 removed.add(page to idx)
-                _state.update { s ->
-                    s.copy(pages = s.pages.filter { it.id != page.id })
-                }
             }
             _state.update { s ->
-                s.copy(currentPage = s.currentPage.coerceIn(0, (s.pages.size - 1).coerceAtLeast(0)))
+                val remaining = s.pages.filter { it.id !in removedIds }
+                s.copy(
+                    pages = remaining.reindexed(),
+                    currentPage = s.currentPage.coerceIn(0, (remaining.size - 1).coerceAtLeast(0))
+                )
             }
             pushUndo(UndoOp.PagesRemoved(removed.sortedBy { it.second }.map { it.first }))
         }
@@ -1240,7 +1307,7 @@ class EditorViewModel @Inject constructor(
             val page = repo.addPage(notebookId, afterIndex + 1, template, w, h)
             _state.update { s ->
                 s.copy(
-                    pages = (s.pages + page).sortedBy { it.pageIndex },
+                    pages = s.pages.toMutableList().insertReindexed(page),
                     contents = s.contents + (page.id to PageContentDto.EMPTY),
                     versions = s.versions + (page.id to 1L)
                 )
@@ -1256,7 +1323,7 @@ class EditorViewModel @Inject constructor(
             repo.deletePageEntity(page)
             _state.update { s ->
                 s.copy(
-                    pages = s.pages.filter { it.id != page.id },
+                    pages = s.pages.filter { it.id != page.id }.reindexed(),
                     currentPage = s.currentPage.coerceAtMost(
                         (s.pages.size - 2).coerceAtLeast(0)
                     )
@@ -1265,6 +1332,19 @@ class EditorViewModel @Inject constructor(
             pushUndo(UndoOp.PageRemoved(page, index))
         }
     }
+
+    /**
+     * Both the database (shiftUp / shiftDown in the DAO) and the editor keep
+     * page indices contiguous, so inserting a page at its stored index and
+     * renumbering the list reproduces the database order exactly.
+     */
+    private fun MutableList<PageEntity>.insertReindexed(page: PageEntity): List<PageEntity> {
+        add(page.pageIndex.coerceIn(0, size), page)
+        return reindexed()
+    }
+
+    private fun List<PageEntity>.reindexed(): List<PageEntity> =
+        mapIndexed { i, p -> if (p.pageIndex == i) p else p.copy(pageIndex = i) }
 
     fun setTemplate(pageId: String, template: String) {
         viewModelScope.launch {
@@ -1350,7 +1430,7 @@ class EditorViewModel @Inject constructor(
                 repo.insertPageEntity(op.page)
                 _state.update { s ->
                     s.copy(
-                        pages = (s.pages + op.page).sortedBy { it.pageIndex },
+                        pages = s.pages.toMutableList().insertReindexed(op.page),
                         contents = s.contents +
                             (op.page.id to (s.contents[op.page.id] ?: PageContentDto.EMPTY)),
                         versions = s.versions + (op.page.id to (s.versions[op.page.id] ?: 0L) + 1L)
@@ -1359,15 +1439,19 @@ class EditorViewModel @Inject constructor(
             }
             is UndoOp.PageRemoved -> viewModelScope.launch {
                 repo.deletePageEntity(op.page)
-                _state.update { s -> s.copy(pages = s.pages.filter { it.id != op.page.id }) }
+                _state.update { s ->
+                    s.copy(pages = s.pages.filter { it.id != op.page.id }.reindexed())
+                }
             }
             is UndoOp.PagesRemoved -> viewModelScope.launch {
-                op.pages.forEach { page ->
-                    repo.deletePageEntity(page)
-                    _state.update { s -> s.copy(pages = s.pages.filter { it.id != page.id }) }
-                }
+                val ids = op.pages.map { it.id }.toSet()
+                op.pages.forEach { repo.deletePageEntity(it) }
                 _state.update { s ->
-                    s.copy(currentPage = s.currentPage.coerceIn(0, (s.pages.size - 1).coerceAtLeast(0)))
+                    val remaining = s.pages.filter { it.id !in ids }
+                    s.copy(
+                        pages = remaining.reindexed(),
+                        currentPage = s.currentPage.coerceIn(0, (remaining.size - 1).coerceAtLeast(0))
+                    )
                 }
             }
             is UndoOp.TemplateChanged -> applyTemplate(op.pageId, op.new)
@@ -1389,13 +1473,15 @@ class EditorViewModel @Inject constructor(
             }
             is UndoOp.PageAdded -> viewModelScope.launch {
                 repo.deletePageEntity(op.page)
-                _state.update { s -> s.copy(pages = s.pages.filter { it.id != op.page.id }) }
+                _state.update { s ->
+                    s.copy(pages = s.pages.filter { it.id != op.page.id }.reindexed())
+                }
             }
             is UndoOp.PageRemoved -> viewModelScope.launch {
                 repo.insertPageEntity(op.page)
                 _state.update { s ->
                     s.copy(
-                        pages = (s.pages + op.page).sortedBy { it.pageIndex },
+                        pages = s.pages.toMutableList().insertReindexed(op.page),
                         versions = s.versions + (op.page.id to (s.versions[op.page.id] ?: 0L) + 1L)
                     )
                 }
@@ -1406,7 +1492,7 @@ class EditorViewModel @Inject constructor(
                     repo.insertPageEntity(page)
                     _state.update { s ->
                         s.copy(
-                            pages = (s.pages + page).sortedBy { it.pageIndex },
+                            pages = s.pages.toMutableList().insertReindexed(page),
                             versions = s.versions + (page.id to (s.versions[page.id] ?: 0L) + 1L)
                         )
                     }

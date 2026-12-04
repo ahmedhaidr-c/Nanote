@@ -14,3 +14,6 @@ captures/
 keystore.properties
 Nanote-v*.apk
 app/build/
+
+# Kotlin build session/error logs
+.kotlin/

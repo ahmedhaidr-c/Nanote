@@ -1,6 +1,8 @@
 package com.nanote.app.ui.editor
 
 import android.graphics.Picture
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -32,10 +34,12 @@ import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
 import com.nanote.app.data.db.PageEntity
 import com.nanote.app.domain.ImageDto
 import com.nanote.app.domain.InkPoint
 import com.nanote.app.domain.PageContentDto
+import com.nanote.app.domain.PenConfig
 import com.nanote.app.domain.ShapeConfig
 import com.nanote.app.domain.ShapeType
 import com.nanote.app.domain.StrokeDto
@@ -74,7 +78,12 @@ data class NoteCanvasCallbacks(
     val onDismissTextSelection: () -> Unit = { },
     val onVisiblePages: (Set<String>) -> Unit = {},
     val onCurrentPage: (Int) -> Unit = {},
-    val imageDecoder: (String) -> android.graphics.Bitmap? = { null }
+    val imageDecoder: (String) -> android.graphics.Bitmap? = { null },
+    /** Laser pointer (content coordinates; the trail is never persisted). */
+    val laserBegin: (InkPoint) -> Unit = {},
+    val laserMove: (InkPoint) -> Unit = {},
+    val laserEnd: () -> Unit = {},
+    val laserClear: () -> Unit = {}
 )
 
 /** Computes vertical page positions inside the content space. */
@@ -125,6 +134,10 @@ private const val MODE_ERASE = 2
 private const val MODE_LASSO = 3
 private const val MODE_MOVE = 4
 private const val MODE_ZOOM = 5
+private const val MODE_LASER = 6
+
+/** Trail fade-out time once the laser dwell time has elapsed. */
+private const val LASER_FADE_MS = 450
 
 @Composable
 fun NoteCanvas(
@@ -134,6 +147,9 @@ fun NoteCanvas(
     liveStroke: StrokeDto?,
     liveLasso: List<InkPoint>?,
     textSelectionActive: Boolean = false,
+    laserTrail: List<InkPoint>? = null,
+    laserDrawing: Boolean = false,
+    laserDurationSec: Int = 3,
     callbacks: NoteCanvasCallbacks,
     modifier: Modifier = Modifier
 ) {
@@ -152,6 +168,22 @@ fun NoteCanvas(
     var liveShapePageId by remember { mutableStateOf<String?>(null) }
     var liveShape by remember { mutableStateOf<QuadRect?>(null) }
     var lassoPageId by remember { mutableStateOf<String?>(null) }
+
+    // Laser trail: fully visible while drawing, then it dwells for the
+    // configured number of seconds and fades out quickly.
+    val laserAlpha = remember { Animatable(1f) }
+    LaunchedEffect(laserDrawing, laserTrail) {
+        if (laserDrawing) {
+            laserAlpha.snapTo(1f)
+        } else if (laserTrail != null) {
+            kotlinx.coroutines.delay(laserDurationSec.coerceIn(1, 30) * 1000L)
+            laserAlpha.animateTo(0f, tween(LASER_FADE_MS))
+            cb.value.laserClear()
+        }
+    }
+    LaunchedEffect(state.tool) {
+        if (state.tool != Tool.LASER && laserTrail != null) cb.value.laserClear()
+    }
 
     val pictureCache = remember { HashMap<String, Pair<Long, Picture>>() }
 
@@ -305,7 +337,15 @@ fun NoteCanvas(
                                 )
                             }
                         }
-                        else -> mode = MODE_PAN
+                        else -> if (effectiveTool == Tool.LASER) {
+                            // Laser pointer works with any pointer type (stylus, finger, mouse).
+                            mode = MODE_LASER
+                            cb.value.laserBegin(
+                                InkPoint(downContent.x, downContent.y, 0f, down.uptimeMillis)
+                            )
+                        } else {
+                            mode = MODE_PAN
+                        }
                     }
 
                     val drawingShape = isShapeTool && mode == MODE_DRAW
@@ -352,6 +392,9 @@ fun NoteCanvas(
                                 delta.x / zoom.scale,
                                 delta.y / zoom.scale
                             )
+                            MODE_LASER -> cb.value.laserMove(
+                                InkPoint(contentP.x, contentP.y, 0f, active.uptimeMillis)
+                            )
                         }
                     }
 
@@ -365,7 +408,8 @@ fun NoteCanvas(
 
                         // Palm rejection: while working with a stylus, ignore touch pointers.
                         val workingWithStylus = isStylus &&
-                            (mode == MODE_DRAW || mode == MODE_ERASE || mode == MODE_LASSO || mode == MODE_MOVE)
+                            (mode == MODE_DRAW || mode == MODE_ERASE || mode == MODE_LASSO ||
+                                mode == MODE_MOVE || mode == MODE_LASER)
                         if (workingWithStylus && pressed.any { it.type == PointerType.Touch }) {
                             pressed.firstOrNull { it.id == activeId && it.type != PointerType.Touch }
                                 ?.let { processActive(it) }
@@ -390,6 +434,7 @@ fun NoteCanvas(
                                     lassoPageId = null
                                 }
                                 MODE_MOVE -> cb.value.endSelectionMove()
+                                MODE_LASER -> cb.value.laserEnd()
                             }
                             mode = MODE_ZOOM
                             continue
@@ -460,6 +505,7 @@ fun NoteCanvas(
                             }
                         }
                         MODE_ERASE -> cb.value.endErase()
+                        MODE_LASER -> cb.value.laserEnd()
                         MODE_LASSO -> {
                             cb.value.lassoEnd()
                             lassoPageId = null
@@ -577,13 +623,44 @@ fun NoteCanvas(
                 if (pid != null) {
                     val top = layout.topOf(pid)
                     if (top != null) {
+                        // The page base is needed by the highlighter (marker tint).
+                        val page = layout.pages.firstOrNull { it.id == pid }
+                        val base = page?.let { pg ->
+                            PagePainter.pageBase(
+                                pg, state.bitmaps[pg.id],
+                                state.contents[pg.id]?.images ?: emptyList()
+                            ) { rel -> cb.value.imageDecoder(rel) }
+                        }
                         drawIntoCanvas { c ->
                             c.nativeCanvas.save()
                             c.nativeCanvas.translate(0f, top)
-                            PagePainter.drawStroke(c.nativeCanvas, ls)
+                            PagePainter.drawStroke(c.nativeCanvas, ls, base)
                             c.nativeCanvas.restore()
                         }
                     }
+                }
+            }
+
+            // laser pointer trail: soft glow + bright core, constant on-screen width
+            laserTrail?.let { pts ->
+                if (pts.isNotEmpty()) {
+                    val cfg = state.penConfigs[Tool.LASER] ?: PenConfig(0xFFFF453A, 6f)
+                    val base = cfg.size.dp.toPx() / zoom.scale
+                    val a = laserAlpha.value
+                    val col = Color(cfg.color)
+                    val path = Path()
+                    path.moveTo(pts[0].x, pts[0].y)
+                    for (i in 1 until pts.size) path.lineTo(pts[i].x, pts[i].y)
+                    if (pts.size == 1) path.lineTo(pts[0].x + 0.01f, pts[0].y)
+                    val glow = Stroke(width = base * 3.4f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    val mid = Stroke(width = base * 1.9f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    val core = Stroke(width = base * 0.9f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    drawPath(path, col.copy(alpha = 0.22f * a), style = glow)
+                    drawPath(path, col.copy(alpha = 0.6f * a), style = mid)
+                    drawPath(path, Color.White.copy(alpha = 0.95f * a), style = core)
+                    val head = Offset(pts.last().x, pts.last().y)
+                    drawCircle(col.copy(alpha = 0.55f * a), radius = base * 2.2f, center = head)
+                    drawCircle(Color.White.copy(alpha = a), radius = base * 0.9f, center = head)
                 }
             }
 

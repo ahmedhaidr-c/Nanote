@@ -18,7 +18,9 @@ import javax.inject.Singleton
 /**
  * Renders small first-page previews (real thumbnails) for notebook cards.
  * NOTE pages render their template + ink via PagePainter; PDF pages render
- * through the platform PdfRenderer. Results are LRU-cached by notebook id.
+ * through the platform PdfRenderer with the annotations drawn on top.
+ * Results are LRU-cached by notebook id + update time so a notebook that was
+ * edited gets a fresh thumbnail.
  */
 @Singleton
 class ThumbnailRenderer @Inject constructor(
@@ -30,20 +32,37 @@ class ThumbnailRenderer @Inject constructor(
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
 
-    fun cached(id: String): Bitmap? = cache.get(id)
+    private fun key(nb: NotebookEntity) = "${nb.id}@${nb.updatedAt}"
+
+    fun cached(nb: NotebookEntity): Bitmap? = cache.get(key(nb))
 
     suspend fun thumbnail(nb: NotebookEntity, targetWidthPx: Int = 320): Bitmap? {
-        cache.get(nb.id)?.let { return it }
+        cache.get(key(nb))?.let { return it }
         return withContext(Dispatchers.IO) {
             runCatching {
+                val pages = repo.pages(nb.id)
+                val first = pages.firstOrNull()
                 val bmp: Bitmap? = if (nb.kind == "PDF") {
                     val file = repo.pdfFileFor(nb) ?: return@runCatching null
-                    pdfRender.renderPage(file, 0, targetWidthPx)
+                    val rendered = pdfRender.renderPage(file, 0, targetWidthPx) ?: return@runCatching null
+                    // Stamp the annotations of the first PDF page on top.
+                    val page = first?.takeIf { it.pdfPageIndex == 0 }
+                        ?: pages.firstOrNull { it.pdfPageIndex == 0 }
+                    if (page != null) {
+                        val content = contentOf(nb.id, pages, page.id)
+                        if (!content.isEmptyContent) {
+                            val scale = rendered.width / page.width.coerceAtLeast(1f)
+                            val c = Canvas(rendered)
+                            c.save()
+                            c.scale(scale, scale)
+                            PagePainter.drawInkOnly(c, content, { null })
+                            c.restore()
+                        }
+                    }
+                    rendered
                 } else {
-                    val pages = repo.pages(nb.id)
-                    val page = pages.firstOrNull() ?: return@runCatching null
-                    val contents = noteStore.loadAll(nb.id, pages.map { it.id })
-                    val content = contents[page.id] ?: PageContentDto.EMPTY
+                    val page = first ?: return@runCatching null
+                    val content = contentOf(nb.id, pages, page.id)
                     val scale = targetWidthPx / page.width.coerceAtLeast(1f)
                     val w = targetWidthPx
                     val h = (page.height * scale).toInt().coerceAtLeast(1)
@@ -53,9 +72,16 @@ class ThumbnailRenderer @Inject constructor(
                     canvas.drawPicture(picture, RectF(0f, 0f, w.toFloat(), h.toFloat()))
                     bitmap
                 }
-                bmp?.let { cache.put(nb.id, it) }
+                bmp?.let { cache.put(key(nb), it) }
                 bmp
             }.getOrNull()
         }
     }
+
+    private suspend fun contentOf(
+        notebookId: String,
+        pages: List<com.nanote.app.data.db.PageEntity>,
+        pageId: String
+    ): PageContentDto =
+        noteStore.loadAll(notebookId, pages.map { it.id })[pageId] ?: PageContentDto.EMPTY
 }

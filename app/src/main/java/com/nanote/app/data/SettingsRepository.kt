@@ -47,13 +47,23 @@ data class ToolSettings(
     /** Last used shape configuration (type, outline, fill). */
     val shape: ShapeConfig = ShapeConfig(),
     /** User-saved shape presets. */
-    val shapePresets: List<ShapePresetDto> = emptyList()
+    val shapePresets: List<ShapePresetDto> = emptyList(),
+    /** Laser pointer colour and thickness (screen dp). */
+    val laserColor: Long = 0xFFFF453A,
+    val laserSize: Float = 6f,
+    /** Seconds the laser trail stays visible after the pointer stops. */
+    val laserDurationSec: Int = 3,
+    /** Bumped whenever the default toolbar gains a tool (one-time migration). */
+    val toolbarVersion: Int = 0
 ) {
     companion object {
         /** Default floating-toolbar order (ids of customizable tools). */
         val DEFAULT_TOOLBAR = listOf(
-            "PEN", "HIGHLIGHTER", "ERASER", "LASSO", "TEXT", "TEXT_SELECT", "SHAPE", "IMAGE"
+            "PEN", "HIGHLIGHTER", "LASER", "ERASER", "LASSO", "TEXT", "TEXT_SELECT", "SHAPE", "IMAGE"
         )
+        const val TOOLBAR_VERSION = 1
+        /** Every dock tool id a stored toolbar order may contain. */
+        val TOOLBAR_IDS = DEFAULT_TOOLBAR.toSet()
     }
 }
 
@@ -139,6 +149,27 @@ class SettingsRepository @Inject constructor(
     suspend fun setToolSettings(value: ToolSettings) {
         val encoded = json.encodeToString(value)
         context.dataStore.edit { it[Keys.TOOL_SETTINGS] = encoded }
+    }
+
+    /**
+     * One-time upgrade of stored tool settings. Version 1 introduces the laser
+     * pointer: it is inserted right after the highlighter in the toolbar of
+     * existing users so the new tool is discoverable (removing it afterwards
+     * is respected because the version is then stored).
+     */
+    suspend fun migrateToolSettings() {
+        context.dataStore.edit { p ->
+            val raw = p[Keys.TOOL_SETTINGS]
+            val cur = if (raw.isNullOrBlank()) ToolSettings()
+            else runCatching { json.decodeFromString<ToolSettings>(raw) }.getOrDefault(ToolSettings())
+            if (cur.toolbarVersion >= ToolSettings.TOOLBAR_VERSION) return@edit
+            var tools = cur.toolbarTools.filter { it in ToolSettings.TOOLBAR_IDS }
+            if (ToolSettings.TOOLBAR_VERSION >= 1 && "LASER" !in tools) {
+                val at = tools.indexOf("HIGHLIGHTER").let { if (it < 0) 0 else it + 1 }
+                tools = tools.toMutableList().apply { add(at.coerceIn(0, size), "LASER") }
+            }
+            p[Keys.TOOL_SETTINGS] = json.encodeToString(cur.copy(toolbarTools = tools, toolbarVersion = ToolSettings.TOOLBAR_VERSION))
+        }
     }
 
     suspend fun setEditorPrefs(value: EditorPrefs) {

@@ -888,7 +888,7 @@ private fun NotesGridRow(
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
         row.forEach { nb ->
             val thumb by produceState<Bitmap?>(
-                initialValue = vm.thumbs.cached(nb.id),
+                initialValue = vm.thumbs.cached(nb),
                 key1 = nb.id,
                 key2 = nb.updatedAt
             ) { value = vm.thumbs.thumbnail(nb) }
@@ -975,7 +975,7 @@ private fun FavoritesContent(
                     } else {
                         items(favorites, key = { it.id }) { nb ->
                             val thumb by produceState<Bitmap?>(
-                                initialValue = vm.thumbs.cached(nb.id),
+                                initialValue = vm.thumbs.cached(nb),
                                 key1 = nb.id,
                                 key2 = nb.updatedAt
                             ) { value = vm.thumbs.thumbnail(nb) }

@@ -73,11 +73,11 @@ class PdfOps @Inject constructor(
                 ).create()
                 val p = doc.startPage(info)
                 // The platform PDF canvas is a software recorder: highlighters are
-                // flattened through their uniform-alpha layer (no MULTIPLY blend).
+                // flattened as a flat translucent region (no page base to tint).
                 PagePainter.drawPageContent(
                     p.canvas, page, content,
                     imageLoader = { rel -> noteStore.decodeImage(notebookId, rel) },
-                    multiplyHighlighter = false
+                    base = null
                 )
                 doc.finishPage(p)
             }
@@ -111,7 +111,11 @@ class PdfOps @Inject constructor(
                 canvas.drawBitmap(pbmp, null, RectF(0f, 0f, page.width, page.height), paint)
             }
             PagePainter.drawInkOnly(
-                canvas, content, imageLoader = { rel -> noteStore.decodeImage(notebookId, rel) }
+                canvas, content,
+                imageLoader = { rel -> noteStore.decodeImage(notebookId, rel) },
+                base = PagePainter.pageBase(page, pbmp, content.images) { rel ->
+                    noteStore.decodeImage(notebookId, rel)
+                }
             )
         } else {
             PagePainter.drawPageContent(
@@ -202,7 +206,7 @@ class PdfOps @Inject constructor(
                 p.canvas,
                 contents[pg.id] ?: PageContentDto.EMPTY,
                 imageLoader = { rel -> noteStore.decodeImage(notebookId, rel) },
-                multiplyHighlighter = false
+                base = null
             )
             doc.finishPage(p)
         }

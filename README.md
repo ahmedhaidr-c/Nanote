@@ -127,6 +127,39 @@ MIT
 
 ---
 
+## v1.3.2 — Laser Pointer & Highlighter Rendering Fix
+
+### Fixed
+- **Highlighter no longer turns the page black.** The marker tint is now produced
+  by clipping the page to the merged marker region and re-drawing the page base
+  through a `MULTIPLY` colour filter. Colour filters only touch the source
+  pixels, so this works identically on GPU, software and recorded-picture
+  canvases — the previous destination-reading blend mode rendered the whole
+  page black on several devices. Overlaps still never stack and printed text
+  stays dark.
+- **PDF thumbnails** on the home screen: the PDF renderer is now bound to the
+  requested file before rendering (thumbnails previously fell back to the
+  placeholder icon unless the same PDF was already open in the editor). The
+  first page is rendered as a real preview with the annotations on top, the
+  placeholder is a compact document badge instead of a huge icon, and the
+  thumbnail cache is keyed by update time so edited notebooks refresh.
+- **Page order** after adding / deleting / undoing pages now matches the
+  database exactly (the editor list is renumbered after every structural
+  change; previously an added page could appear one slot too late and undoing
+  a multi-page delete restored the wrong order until the notebook was reopened).
+
+### Added
+- **Laser pointer** tool in the floating toolbar (Notewise-style): a glowing
+  trail that follows the stylus or finger, stays visible for a configurable
+  number of seconds after you stop (1–15 s, default 3 s) and then fades out.
+  Colour and thickness are adjustable in the tool's settings panel (double-tap
+  or long-press the tool). The laser is never saved into the note.
+- **Floating page counter**: a small semi-transparent chip at the far right of
+  the workspace shows the current page and the total number of pages while you
+  flip through the document, then fades away.
+
+---
+
 ## v1.3.1 — Stability & RTL Release
 
 A full engineering audit of v1.3.0 found and fixed a set of real interaction

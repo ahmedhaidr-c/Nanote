@@ -47,6 +47,7 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Draw
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FitScreen
+import androidx.compose.material.icons.rounded.Flare
 import androidx.compose.material.icons.rounded.Gesture
 import androidx.compose.material.icons.rounded.Highlight
 import androidx.compose.material.icons.rounded.HorizontalRule
@@ -98,6 +99,8 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -130,14 +133,27 @@ import kotlin.math.sin
 object DockTools {
     const val PEN = "PEN"
     const val HIGHLIGHTER = "HIGHLIGHTER"
+    const val LASER = "LASER"
     const val ERASER = "ERASER"
     const val LASSO = "LASSO"
     const val TEXT = "TEXT"
     const val TEXT_SELECT = "TEXT_SELECT"
     const val SHAPE = "SHAPE"
     const val IMAGE = "IMAGE"
-    val ALL = listOf(PEN, HIGHLIGHTER, ERASER, LASSO, TEXT, TEXT_SELECT, SHAPE, IMAGE)
+    val ALL = listOf(PEN, HIGHLIGHTER, LASER, ERASER, LASSO, TEXT, TEXT_SELECT, SHAPE, IMAGE)
 }
+
+/** Colours offered for the laser pointer. */
+private val LASER_COLORS = listOf(
+    0xFFFF453A, // red
+    0xFFFF9F0A, // orange
+    0xFFFFD60A, // yellow
+    0xFF30D158, // green
+    0xFF64D2FF, // cyan
+    0xFF0A84FF, // blue
+    0xFFFF375F, // pink
+    0xFFFFFFFF  // white
+)
 
 private fun penTypeIcon(type: PenType): ImageVector = when (type) {
     PenType.BALLPOINT -> Icons.Rounded.Edit
@@ -186,6 +202,7 @@ fun FloatingToolbar(
     onApplyPreset: (PenPresetDto) -> Unit,
     onDeletePreset: (String) -> Unit,
     onToolbarOrderChange: (List<String>) -> Unit,
+    onLaserDurationChange: (Int) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     // Which tool's settings panel is open (null = collapsed).
@@ -385,6 +402,16 @@ fun FloatingToolbar(
                         onClose = { panelTool = null }
                     )
                 }
+                DockTools.LASER -> {
+                    val cfg = state.penConfigs[Tool.LASER] ?: PenConfig(0xFFFF453A, 6f)
+                    LaserSettingsPanel(
+                        config = cfg,
+                        durationSec = state.laserDurationSec,
+                        onChange = { onConfigChange(Tool.LASER, it) },
+                        onDurationChange = onLaserDurationChange,
+                        onClose = { panelTool = null }
+                    )
+                }
                 DockTools.ERASER -> {
                     val cfg = state.penConfigs[Tool.ERASER] ?: PenConfig(0xFF000000, 14f)
                     EraserSettingsPanel(
@@ -449,6 +476,21 @@ fun FloatingToolbar(
                                 selectedNow = selected,
                                 panelOpen = panelTool == DockTools.HIGHLIGHTER,
                                 onTogglePanel = { panelTool = if (panelTool == DockTools.HIGHLIGHTER) null else DockTools.HIGHLIGHTER }
+                            )
+                        }
+                        DockTools.LASER -> {
+                            val cfg = state.penConfigs[Tool.LASER] ?: PenConfig(0xFFFF453A, 6f)
+                            val selected = currentTool == Tool.LASER
+                            ToolbarToolButton(
+                                icon = Icons.Rounded.Flare,
+                                contentDesc = stringResource(R.string.laser_pointer),
+                                selected = selected,
+                                colorDot = cfg.color,
+                                onClick = { selectTool(Tool.LASER) },
+                                onOpenSettings = { panelTool = DockTools.LASER },
+                                selectedNow = selected,
+                                panelOpen = panelTool == DockTools.LASER,
+                                onTogglePanel = { panelTool = if (panelTool == DockTools.LASER) null else DockTools.LASER }
                             )
                         }
                         DockTools.ERASER -> {
@@ -1075,6 +1117,113 @@ private fun HighlighterSettingsPanel(
     }
 }
 
+/** Laser pointer settings: colour, thickness and how long the trail lingers. */
+@Composable
+private fun LaserSettingsPanel(
+    config: PenConfig,
+    durationSec: Int,
+    onChange: (PenConfig) -> Unit,
+    onDurationChange: (Int) -> Unit,
+    onClose: () -> Unit
+) {
+    var colorPickerOpen by remember { mutableStateOf(false) }
+    PanelSurface {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+                .verticalScroll(rememberScrollState())
+        ) {
+            PanelHeader(title = stringResource(R.string.laser_pointer), onClose = onClose)
+
+            // Live glow preview with the current colour / thickness.
+            val color = Color(config.color)
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(44.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+            ) {
+                val w = size.width
+                val h = size.height
+                val path = androidx.compose.ui.graphics.Path().apply {
+                    moveTo(w * 0.08f, h * 0.6f)
+                    cubicTo(w * 0.35f, h * 0.1f, w * 0.6f, h * 1.1f, w * 0.92f, h * 0.4f)
+                }
+                val base = config.size.dp.toPx()
+                drawPath(path, color.copy(alpha = 0.22f), style = Stroke(base * 3.4f, cap = StrokeCap.Round))
+                drawPath(path, color.copy(alpha = 0.6f), style = Stroke(base * 1.9f, cap = StrokeCap.Round))
+                drawPath(path, Color.White.copy(alpha = 0.95f), style = Stroke(base * 0.9f, cap = StrokeCap.Round))
+            }
+
+            ColorRow(
+                colors = LASER_COLORS,
+                selected = config.color,
+                onPick = { onChange(config.copy(color = it)) },
+                onCustom = { colorPickerOpen = true }
+            )
+
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    stringResource(R.string.stroke_width),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Slider(
+                    value = config.size,
+                    onValueChange = { onChange(config.copy(size = it)) },
+                    valueRange = 3f..14f,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    "%.0f".format(config.size),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+
+            Text(
+                stringResource(R.string.laser_stay_duration),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Slider(
+                    value = durationSec.toFloat(),
+                    onValueChange = { onDurationChange(it.toInt()) },
+                    valueRange = 1f..15f,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    stringResource(R.string.laser_seconds, durationSec),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(1, 2, 3, 5, 10).forEach { s ->
+                    WidthChip(
+                        label = stringResource(R.string.laser_seconds_short, s),
+                        selected = durationSec == s,
+                        onClick = { onDurationChange(s) }
+                    )
+                }
+            }
+        }
+    }
+    if (colorPickerOpen) {
+        ColorPickerDialog(
+            initial = config.color,
+            onDismiss = { colorPickerOpen = false },
+            onPick = {
+                colorPickerOpen = false
+                onChange(config.copy(color = it))
+            }
+        )
+    }
+}
+
 @Composable
 private fun EraserSettingsPanel(
     config: PenConfig,
@@ -1579,7 +1728,7 @@ private fun StrokePreviewLabel(config: PenConfig, tool: String, alpha: Int) {
                 pts.add(InkPoint(x, y, pressure, 0))
             }
             val scaleFactor = size.width / 170f
-            PagePainter.drawStroke(
+            PagePainter.drawPreviewStroke(
                 c.nativeCanvas,
                 StrokeDto(
                     id = "preview",
@@ -1687,6 +1836,7 @@ private fun dockToolLabel(id: String): String = stringResource(
     when (id) {
         DockTools.PEN -> R.string.pen
         DockTools.HIGHLIGHTER -> R.string.highlighter
+        DockTools.LASER -> R.string.laser_pointer
         DockTools.ERASER -> R.string.eraser
         DockTools.LASSO -> R.string.lasso
         DockTools.TEXT -> R.string.text_tool
@@ -1700,6 +1850,7 @@ private fun dockToolLabel(id: String): String = stringResource(
 private fun dockToolIcon(id: String): ImageVector = when (id) {
     DockTools.PEN -> Icons.Rounded.Edit
     DockTools.HIGHLIGHTER -> Icons.Rounded.Highlight
+    DockTools.LASER -> Icons.Rounded.Flare
     DockTools.ERASER -> Icons.Rounded.AutoFixHigh
     DockTools.LASSO -> Icons.Rounded.Gesture
     DockTools.TEXT -> Icons.Rounded.TextFields

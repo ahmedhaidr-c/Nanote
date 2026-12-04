@@ -4,7 +4,7 @@ import kotlinx.serialization.Serializable
 
 /** Tools available in the editor. */
 enum class Tool {
-    PEN, HIGHLIGHTER, ERASER, TEXT, LASSO, HAND,
+    PEN, HIGHLIGHTER, LASER, ERASER, TEXT, LASSO, HAND,
     SHAPE,
     TEXT_SELECT
 }

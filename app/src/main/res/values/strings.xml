@@ -42,9 +42,15 @@
     <string name="redo">Redo</string>
     <string name="pen">Pen</string>
     <string name="highlighter">Highlighter</string>
+    <string name="laser_pointer">Laser pointer</string>
+    <string name="laser_stay_duration">Trail stays for</string>
+    <string name="laser_seconds">%1$d s</string>
+    <string name="laser_seconds_short">%1$d s</string>
     <string name="eraser">Eraser</string>
     <string name="text_tool">Text</string>
     <string name="lasso">Lasso</string>
+    <string name="page_of_pages">Page %1$d of %2$d</string>
+    <string name="page_of_total">/ %1$d</string>
     <string name="shapes">Shapes</string>
     <string name="shape_line">Line</string>
     <string name="shape_rect">Rectangle</string>
