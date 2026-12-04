@@ -22,6 +22,11 @@ import androidx.compose.material.icons.automirrored.rounded.TextSnippet
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CallSplit
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Crop
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.ContentPaste
@@ -62,7 +67,10 @@ data class SelectionActions(
     val hasText: Boolean,
     val canPaste: Boolean,
     val handwritingBusy: Boolean = false,
-    val askAiAvailable: Boolean = false
+    val askAiAvailable: Boolean = false,
+    /** Exactly one image is selected (image actions). */
+    val imageSelected: Boolean = false,
+    val imageLocked: Boolean = false
 )
 
 /**
@@ -89,7 +97,11 @@ fun SelectionContextBar(
     onAskAi: (() -> Unit)?,
     onShare: () -> Unit,
     onDismiss: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onCropImage: () -> Unit = {},
+    onImageAppearance: () -> Unit = {},
+    onReplaceImage: () -> Unit = {},
+    onToggleLockImage: () -> Unit = {}
 ) {
     var colorMenu by remember { mutableStateOf(false) }
     Surface(
@@ -137,6 +149,16 @@ fun SelectionContextBar(
             }
             if (actions.canUngroup) {
                 BarIcon(Icons.Rounded.CallSplit, stringResource(R.string.ungroup_selection), onUngroup)
+            }
+            if (actions.imageSelected) {
+                BarIcon(Icons.Rounded.Crop, stringResource(R.string.crop_image), onCropImage)
+                BarIcon(Icons.Rounded.Tune, stringResource(R.string.image_appearance), onImageAppearance)
+                BarIcon(Icons.Rounded.SwapHoriz, stringResource(R.string.replace_image), onReplaceImage)
+                BarIcon(
+                    if (actions.imageLocked) Icons.Rounded.LockOpen else Icons.Rounded.Lock,
+                    stringResource(if (actions.imageLocked) R.string.unlock else R.string.lock),
+                    onToggleLockImage
+                )
             }
             if (actions.canConvertHandwriting) {
                 BarIcon(

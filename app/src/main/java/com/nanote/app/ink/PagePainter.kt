@@ -2,6 +2,7 @@ package com.nanote.app.ink
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.DashPathEffect
 import android.graphics.Color
 import android.graphics.ColorFilter
 import android.graphics.Paint
@@ -11,9 +12,11 @@ import android.graphics.PorterDuff
 import android.graphics.PorterDuffColorFilter
 import android.graphics.RectF
 import android.text.Layout
+import kotlin.math.min
 import android.text.StaticLayout
 import android.text.TextPaint
 import com.nanote.app.data.db.PageEntity
+import com.nanote.app.domain.CropInfo
 import com.nanote.app.domain.ImageDto
 import com.nanote.app.domain.PageContentDto
 import com.nanote.app.domain.PageTemplate
@@ -98,7 +101,8 @@ object PagePainter {
     /** A bitmap placed on the page beneath the ink (image element or PDF page). */
     private class BaseImage(
         val bmp: Bitmap?, val path: String, val x: Float, val y: Float,
-        val w: Float, val h: Float, val rotation: Float = 0f
+        val w: Float, val h: Float, val rotation: Float = 0f,
+        val opacity: Float = 1f, val cornerRadius: Float = 0f, val crop: CropInfo? = null
     )
 
     /** Paper background colors offered for note pages. */
@@ -270,7 +274,9 @@ object PagePainter {
     ): PageBaseDrawer {
         val beneath = ArrayList<BaseImage>(images.size + 1)
         if (pdfBitmap != null) beneath += BaseImage(pdfBitmap, "", 0f, 0f, page.width, page.height)
-        images.forEach { beneath += BaseImage(null, it.path, it.x, it.y, it.w, it.h, it.rotation) }
+        images.forEach {
+            beneath += BaseImage(null, it.path, it.x, it.y, it.w, it.h, it.rotation, it.opacity, it.cornerRadius, it.crop)
+        }
         return PageBaseDrawer { canvas, tint ->
             if (pdfBitmap != null) {
                 p.fill.colorFilter = tint
@@ -291,25 +297,10 @@ object PagePainter {
         imageLoader: (String) -> Bitmap?
     ) {
         if (images.isEmpty()) return
-        p.bitmap.colorFilter = tint
         images.forEach { img ->
-            val bmp = img.bmp ?: imageLoader(img.path)
-            if (bmp != null) {
-                val rotated = img.rotation != 0f
-                val sc = if (rotated) {
-                    val s = canvas.save()
-                    canvas.rotate(img.rotation, img.x + img.w / 2f, img.y + img.h / 2f)
-                    s
-                } else -1
-                canvas.drawBitmap(
-                    bmp, null,
-                    RectF(img.x, img.y, img.x + img.w, img.y + img.h),
-                    p.bitmap
-                )
-                if (rotated) canvas.restoreToCount(sc)
-            }
+            val bmp = img.bmp ?: imageLoader(img.path) ?: return@forEach
+            drawImageBitmap(canvas, bmp, img.x, img.y, img.w, img.h, img.rotation, img.opacity, img.cornerRadius, img.crop, tint)
         }
-        p.bitmap.colorFilter = null
     }
 
     /**
@@ -364,22 +355,104 @@ object PagePainter {
         tint: ColorFilter?,
         imageLoader: (String) -> Bitmap?
     ) {
-        val bmp = imageLoader(img.path)
-        if (bmp == null) return
-        val rotated = img.rotation != 0f
-        val sc = if (rotated) {
-            val s = canvas.save()
-            canvas.rotate(img.rotation, img.x + img.w / 2f, img.y + img.h / 2f)
-            s
-        } else -1
-        p.bitmap.colorFilter = tint
-        canvas.drawBitmap(
-            bmp, null,
-            RectF(img.x, img.y, img.x + img.w, img.y + img.h),
-            p.bitmap
-        )
-        p.bitmap.colorFilter = null
-        if (rotated) canvas.restoreToCount(sc)
+        val bmp = imageLoader(img.path) ?: return
+        drawImageBitmap(canvas, bmp, img.x, img.y, img.w, img.h, img.rotation, img.opacity, img.cornerRadius, img.crop, tint)
+        if (img.borderWidth > 0f && tint == null) drawImageBorder(canvas, img)
+    }
+
+    /**
+     * Draws a (possibly rotated, cropped, rounded and translucent) image.
+     * The crop is applied as a clip in image-local coordinates, so the source
+     * bitmap is never modified.
+     */
+    private fun drawImageBitmap(
+        canvas: Canvas,
+        bmp: Bitmap,
+        x: Float,
+        y: Float,
+        w: Float,
+        h: Float,
+        rotation: Float,
+        opacity: Float,
+        cornerRadius: Float,
+        crop: CropInfo?,
+        tint: ColorFilter?
+    ) {
+        val paint = p.bitmap
+        paint.colorFilter = tint
+        paint.alpha = (opacity.coerceIn(0f, 1f) * 255f).toInt().coerceIn(0, 255)
+        val sc = canvas.save()
+        if (rotation != 0f) canvas.rotate(rotation, x + w / 2f, y + h / 2f)
+        // Rounded corners (or plain rect) ∩ crop shape.
+        val frame = Path()
+        if (cornerRadius > 0f) {
+            val r = min(cornerRadius, min(w, h) / 2f)
+            frame.addRoundRect(RectF(x, y, x + w, y + h), r, r, Path.Direction.CW)
+        } else {
+            frame.addRect(x, y, x + w, y + h, Path.Direction.CW)
+        }
+        canvas.clipPath(frame)
+        crop?.let { c ->
+            val shape = Path()
+            when (c.mode) {
+                CropInfo.MODE_OVAL -> c.rect?.let { r ->
+                    shape.addOval(RectF(x + r.l * w, y + r.t * h, x + r.r * w, y + r.b * h), Path.Direction.CW)
+                }
+                CropInfo.MODE_FREEFORM -> c.polygon?.takeIf { it.size >= 3 }?.let { poly ->
+                    shape.moveTo(x + poly[0].x * w, y + poly[0].y * h)
+                    for (i in 1 until poly.size) shape.lineTo(x + poly[i].x * w, y + poly[i].y * h)
+                    shape.close()
+                }
+                else -> c.rect?.let { r ->
+                    shape.addRect(x + r.l * w, y + r.t * h, x + r.r * w, y + r.b * h, Path.Direction.CW)
+                }
+            }
+            canvas.clipPath(shape)
+        }
+        canvas.drawBitmap(bmp, null, RectF(x, y, x + w, y + h), paint)
+        canvas.restoreToCount(sc)
+        paint.colorFilter = null
+        paint.alpha = 255
+    }
+
+    /** Outline of the visible image shape (follows the crop when there is one). */
+    fun imageOutlinePath(img: ImageDto): Path {
+        val path = Path()
+        val x = img.x; val y = img.y; val w = img.w; val h = img.h
+        val crop = img.crop
+        val poly = crop?.polygon
+        if (crop != null && crop.mode != CropInfo.MODE_FREEFORM && crop.rect != null) {
+            val r = crop.rect
+            val box = RectF(x + r.l * w, y + r.t * h, x + r.r * w, y + r.b * h)
+            if (crop.mode == CropInfo.MODE_OVAL) path.addOval(box, Path.Direction.CW) else path.addRect(box, Path.Direction.CW)
+        } else if (crop != null && poly != null && poly.size >= 3) {
+            path.moveTo(x + poly[0].x * w, y + poly[0].y * h)
+            for (i in 1 until poly.size) path.lineTo(x + poly[i].x * w, y + poly[i].y * h)
+            path.close()
+        } else if (img.cornerRadius > 0f) {
+            val r = min(img.cornerRadius, min(w, h) / 2f)
+            path.addRoundRect(RectF(x, y, x + w, y + h), r, r, Path.Direction.CW)
+        } else {
+            path.addRect(x, y, x + w, y + h, Path.Direction.CW)
+        }
+        return path
+    }
+
+    private fun drawImageBorder(canvas: Canvas, img: ImageDto) {
+        val paint = p.fillShape
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = img.borderWidth
+        paint.color = img.borderColor.toInt()
+        paint.alpha = 255
+        paint.pathEffect = if (img.isDashedBorder) {
+            DashPathEffect(floatArrayOf(img.borderWidth * 4f, img.borderWidth * 3f), 0f)
+        } else null
+        val sc = canvas.save()
+        if (img.rotation != 0f) canvas.rotate(img.rotation, img.x + img.w / 2f, img.y + img.h / 2f)
+        canvas.drawPath(imageOutlinePath(img), paint)
+        canvas.restoreToCount(sc)
+        paint.pathEffect = null
+        paint.style = Paint.Style.FILL
     }
 
     fun drawPageContent(

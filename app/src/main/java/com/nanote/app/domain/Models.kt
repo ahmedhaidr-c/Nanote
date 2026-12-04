@@ -134,6 +134,14 @@ data class LassoSettings(
     }
 }
 
+/** Laser pointer styles (see ToolSettings.laserStyle). */
+object LaserStyle {
+    const val DOT = "DOT"
+    const val LINE = "LINE"
+    const val DELAY = "DELAY"
+    val ALL = listOf(DOT, LINE, DELAY)
+}
+
 /** Saved pen preset (name + full pen configuration). */
 @Serializable
 data class PenPresetDto(
@@ -203,6 +211,29 @@ data class TextDto(
     val bundle: String = ""
 )
 
+/** Normalized (0..1) crop rectangle of an image. */
+@Serializable
+data class CropRect(val l: Float, val t: Float, val r: Float, val b: Float)
+
+/**
+ * Non-destructive crop of an image: the source file is never modified, the
+ * crop is applied while rendering and can be reset at any time.
+ *  - RECT / OVAL: [rect] (normalized);
+ *  - FREEFORM: closed [polygon] in normalized coordinates.
+ */
+@Serializable
+data class CropInfo(
+    val mode: String,
+    val rect: CropRect? = null,
+    val polygon: List<InkPoint>? = null
+) {
+    companion object {
+        const val MODE_RECT = "RECT"
+        const val MODE_OVAL = "OVAL"
+        const val MODE_FREEFORM = "FREEFORM"
+    }
+}
+
 @Serializable
 data class ImageDto(
     val id: String,
@@ -214,8 +245,23 @@ data class ImageDto(
     /** Clockwise rotation in degrees around the image centre. */
     val rotation: Float = 0f,
     /** User group created with the lasso "Group" action ("" = not grouped). */
-    val bundle: String = ""
-)
+    val bundle: String = "",
+    /** 0..1 opacity. */
+    val opacity: Float = 1f,
+    /** Corner radius in page points (0 = square). */
+    val cornerRadius: Float = 0f,
+    /** Border width in points (0 = no border). */
+    val borderWidth: Float = 0f,
+    val borderColor: Long = 0xFF2563EB,
+    /** "SOLID" or "DASHED". */
+    val borderStyle: String = "SOLID",
+    /** Non-destructive crop (null = full image). */
+    val crop: CropInfo? = null,
+    /** Locked images are skipped by the lasso so they cannot be moved by accident. */
+    val locked: Boolean = false
+) {
+    val isDashedBorder: Boolean get() = borderStyle == "DASHED"
+}
 
 @Serializable
 data class PageContentDto(

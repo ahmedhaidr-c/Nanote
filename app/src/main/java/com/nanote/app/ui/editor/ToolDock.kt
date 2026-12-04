@@ -116,6 +116,13 @@ import com.nanote.app.data.ShapePresetDto
 import com.nanote.app.data.ToolSettings
 import com.nanote.app.domain.EraserMode
 import com.nanote.app.domain.LassoSettings
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.rememberInfiniteTransition
+import com.nanote.app.domain.LaserStyle
 import com.nanote.app.domain.InkPoint
 import com.nanote.app.domain.PenConfig
 import com.nanote.app.domain.PenPresetDto
@@ -207,6 +214,9 @@ fun FloatingToolbar(
     onDeletePreset: (String) -> Unit,
     onToolbarOrderChange: (List<String>) -> Unit,
     onLaserDurationChange: (Int) -> Unit = {},
+    onLaserStyleChange: (String) -> Unit = {},
+    onLaserTrailChange: (Int) -> Unit = {},
+    onLaserFadeChange: (Int) -> Unit = {},
     onLassoSettingsChange: (LassoSettings) -> Unit = {},
     onHighlighterStraight: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
@@ -306,8 +316,14 @@ fun FloatingToolbar(
                     LaserSettingsPanel(
                         config = cfg,
                         durationSec = state.laserDurationSec,
+                        style = state.laserStyle,
+                        trailDp = state.laserTrailDp,
+                        fadeMs = state.laserFadeMs,
                         onChange = { onConfigChange(Tool.LASER, it) },
                         onDurationChange = onLaserDurationChange,
+                        onStyleChange = onLaserStyleChange,
+                        onTrailChange = onLaserTrailChange,
+                        onFadeChange = onLaserFadeChange,
                         onClose = { panelTool = null }
                     )
                 }
@@ -1142,13 +1158,19 @@ private fun LassoSwitch(title: String, hint: String, checked: Boolean, onChange:
     }
 }
 
-/** Laser pointer settings: colour, thickness and how long the trail lingers. */
+/** Laser pointer settings: style, colour, size, tail length, linger time and fade. */
 @Composable
 private fun LaserSettingsPanel(
     config: PenConfig,
     durationSec: Int,
+    style: String,
+    trailDp: Int,
+    fadeMs: Int,
     onChange: (PenConfig) -> Unit,
     onDurationChange: (Int) -> Unit,
+    onStyleChange: (String) -> Unit,
+    onTrailChange: (Int) -> Unit,
+    onFadeChange: (Int) -> Unit,
     onClose: () -> Unit
 ) {
     var colorPickerOpen by remember { mutableStateOf(false) }
@@ -1161,8 +1183,14 @@ private fun LaserSettingsPanel(
         ) {
             PanelHeader(title = stringResource(R.string.laser_pointer), onClose = onClose)
 
-            // Live glow preview with the current colour / thickness.
+            // Live animated preview of the selected style.
             val color = Color(config.color)
+            val transition = rememberInfiniteTransition(label = "laser")
+            val phase by transition.animateFloat(
+                initialValue = 0f, targetValue = 1f,
+                animationSpec = infiniteRepeatable(tween(1800, easing = LinearEasing)),
+                label = "laserPhase"
+            )
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1172,14 +1200,51 @@ private fun LaserSettingsPanel(
             ) {
                 val w = size.width
                 val h = size.height
-                val path = androidx.compose.ui.graphics.Path().apply {
-                    moveTo(w * 0.08f, h * 0.6f)
-                    cubicTo(w * 0.35f, h * 0.1f, w * 0.6f, h * 1.1f, w * 0.92f, h * 0.4f)
-                }
                 val base = config.size.dp.toPx()
-                drawPath(path, color.copy(alpha = 0.22f), style = Stroke(base * 3.4f, cap = StrokeCap.Round))
-                drawPath(path, color.copy(alpha = 0.6f), style = Stroke(base * 1.9f, cap = StrokeCap.Round))
-                drawPath(path, Color.White.copy(alpha = 0.95f), style = Stroke(base * 0.9f, cap = StrokeCap.Round))
+                when (style) {
+                    LaserStyle.DOT -> {
+                        val x = w * (0.1f + 0.8f * phase)
+                        val y = h * 0.5f + sin(phase * Math.PI.toFloat() * 2f) * h * 0.22f
+                        val c = Offset(x, y)
+                        drawCircle(color.copy(alpha = 0.25f), radius = base * 2.4f, center = c)
+                        drawCircle(color.copy(alpha = 0.6f), radius = base * 1.4f, center = c)
+                        drawCircle(Color.White.copy(alpha = 0.95f), radius = base * 0.65f, center = c)
+                    }
+                    LaserStyle.LINE -> {
+                        // Comet: the last part of a sine path, fading towards the tail.
+                        val segs = 36
+                        val frac = ((trailDp - 60) / 540f).coerceIn(0.12f, 1f)
+                        val count = (segs * frac).toInt().coerceAtLeast(4)
+                        val t0 = phase
+                        for (i in 0 until count) {
+                            val ta = t0 - (count - i) * 0.012f
+                            val tb = ta + 0.012f
+                            val ax = w * (0.05f + 0.9f * ta); val ay = h * 0.5f + sin(ta * Math.PI.toFloat() * 2f) * h * 0.3f
+                            val bx = w * (0.05f + 0.9f * tb); val by = h * 0.5f + sin(tb * Math.PI.toFloat() * 2f) * h * 0.3f
+                            val a = ((i + 1f) / count).let { it * it }
+                            val path = androidx.compose.ui.graphics.Path().apply { moveTo(ax, ay); lineTo(bx, by) }
+                            drawPath(path, color.copy(alpha = 0.25f * a), style = Stroke(base * 3.2f, cap = StrokeCap.Round))
+                            drawPath(path, color.copy(alpha = 0.65f * a), style = Stroke(base * 1.6f, cap = StrokeCap.Round))
+                            drawPath(path, Color.White.copy(alpha = 0.95f * a), style = Stroke(base * 0.7f, cap = StrokeCap.Round))
+                        }
+                    }
+                    else -> {
+                        val path = androidx.compose.ui.graphics.Path().apply {
+                            moveTo(w * 0.08f, h * 0.6f)
+                            cubicTo(w * 0.35f, h * 0.1f, w * 0.6f, h * 1.1f, w * 0.92f, h * 0.4f)
+                        }
+                        drawPath(path, color.copy(alpha = 0.22f), style = Stroke(base * 3.4f, cap = StrokeCap.Round))
+                        drawPath(path, color.copy(alpha = 0.6f), style = Stroke(base * 1.9f, cap = StrokeCap.Round))
+                        drawPath(path, Color.White.copy(alpha = 0.95f), style = Stroke(base * 0.9f, cap = StrokeCap.Round))
+                    }
+                }
+            }
+
+            Text(stringResource(R.string.laser_style), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                WidthChip(stringResource(R.string.laser_style_dot), style == LaserStyle.DOT) { onStyleChange(LaserStyle.DOT) }
+                WidthChip(stringResource(R.string.laser_style_line), style == LaserStyle.LINE) { onStyleChange(LaserStyle.LINE) }
+                WidthChip(stringResource(R.string.laser_style_delay), style == LaserStyle.DELAY) { onStyleChange(LaserStyle.DELAY) }
             }
 
             ColorRow(
@@ -1190,49 +1255,37 @@ private fun LaserSettingsPanel(
             )
 
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    stringResource(R.string.stroke_width),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Slider(
-                    value = config.size,
-                    onValueChange = { onChange(config.copy(size = it)) },
-                    valueRange = 3f..14f,
-                    modifier = Modifier.weight(1f)
-                )
-                Text(
-                    "%.0f".format(config.size),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary
-                )
+                Text(stringResource(R.string.laser_dot_size), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(72.dp))
+                Slider(value = config.size, onValueChange = { onChange(config.copy(size = it)) }, valueRange = 3f..14f, modifier = Modifier.weight(1f))
+                Text("%.0f".format(config.size), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
             }
 
-            Text(
-                stringResource(R.string.laser_stay_duration),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Slider(
-                    value = durationSec.toFloat(),
-                    onValueChange = { onDurationChange(it.toInt()) },
-                    valueRange = 1f..15f,
-                    modifier = Modifier.weight(1f)
-                )
-                Text(
-                    stringResource(R.string.laser_seconds, durationSec),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary
-                )
+            if (style == LaserStyle.LINE) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(R.string.laser_trail_length), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(72.dp))
+                    Slider(value = trailDp.toFloat(), onValueChange = { onTrailChange(it.toInt()) }, valueRange = 60f..600f, modifier = Modifier.weight(1f))
+                    Text(stringResource(if (trailDp < 200) R.string.laser_short else if (trailDp < 400) R.string.laser_medium else R.string.laser_long), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf(1, 2, 3, 5, 10).forEach { s ->
-                    WidthChip(
-                        label = stringResource(R.string.laser_seconds_short, s),
-                        selected = durationSec == s,
-                        onClick = { onDurationChange(s) }
-                    )
+            if (style != LaserStyle.DOT) {
+                Text(stringResource(R.string.laser_stay_duration), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Slider(value = durationSec.toFloat(), onValueChange = { onDurationChange(it.toInt()) }, valueRange = 1f..15f, modifier = Modifier.weight(1f))
+                    Text(stringResource(R.string.laser_seconds, durationSec), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(1, 2, 3, 5, 10).forEach { s ->
+                        WidthChip(
+                            label = stringResource(R.string.laser_seconds_short, s),
+                            selected = durationSec == s,
+                            onClick = { onDurationChange(s) }
+                        )
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(R.string.laser_fade_duration), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(72.dp))
+                    Slider(value = fadeMs.toFloat(), onValueChange = { onFadeChange(it.toInt()) }, valueRange = 150f..1500f, modifier = Modifier.weight(1f))
+                    Text("${fadeMs / 1000.0f}s", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                 }
             }
         }

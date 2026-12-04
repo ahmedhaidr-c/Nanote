@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import dagger.hilt.android.qualifiers.ApplicationContext
 import com.nanote.app.domain.PenPresetDto
+import com.nanote.app.domain.LaserStyle
 import com.nanote.app.domain.LassoSettings
 import com.nanote.app.domain.ShapeConfig
 import kotlinx.coroutines.flow.Flow
@@ -54,6 +55,12 @@ data class ToolSettings(
     val laserSize: Float = 6f,
     /** Seconds the laser trail stays visible after the pointer stops. */
     val laserDurationSec: Int = 3,
+    /** Laser style: DOT (no trail), LINE (short comet tail) or DELAY (full trail). */
+    val laserStyle: String = LaserStyle.DELAY,
+    /** Screen length (dp) of the comet tail in LINE style. */
+    val laserTrailDp: Int = 220,
+    /** Duration (ms) of the fade-out animation. */
+    val laserFadeMs: Int = 450,
     /** Highlighter: holding the pen still straightens the stroke (Notewise-style). */
     val hlStraight: Boolean = false,
     /** Lasso / selection preferences (selection mode, object types, snapping…). */

@@ -1,5 +1,6 @@
 package com.nanote.app.ink
 
+import com.nanote.app.domain.CropInfo
 import com.nanote.app.domain.ImageDto
 import com.nanote.app.domain.InkPoint
 import com.nanote.app.domain.PageContentDto
@@ -31,9 +32,32 @@ object SelectionGeometry {
         return rotatedAABB(t.x, t.y, t.x + m[0], t.y + m[1], t.rotation)
     }
 
-    /** Bounds of an image element (rotation aware). */
-    fun imageBBox(img: ImageDto): FloatArray =
-        rotatedAABB(img.x, img.y, img.x + img.w, img.y + img.h, img.rotation)
+    /** Bounds of the visible part of an image element (crop + rotation aware). */
+    fun imageBBox(img: ImageDto): FloatArray {
+        val crop = img.crop
+        val poly = crop?.polygon
+        return when {
+            crop != null && crop.mode != CropInfo.MODE_FREEFORM && crop.rect != null -> {
+                val r = crop.rect
+                rotatedAABB(
+                    img.x + r.l * img.w, img.y + r.t * img.h,
+                    img.x + r.r * img.w, img.y + r.b * img.h, img.rotation
+                )
+            }
+            crop != null && poly != null && poly.size >= 3 -> {
+                var l = Float.MAX_VALUE; var t = Float.MAX_VALUE
+                var rr = -Float.MAX_VALUE; var b = -Float.MAX_VALUE
+                poly.forEach { q ->
+                    l = min(l, q.x); t = min(t, q.y); rr = max(rr, q.x); b = max(b, q.y)
+                }
+                rotatedAABB(
+                    img.x + l * img.w, img.y + t * img.h,
+                    img.x + rr * img.w, img.y + b * img.h, img.rotation
+                )
+            }
+            else -> rotatedAABB(img.x, img.y, img.x + img.w, img.y + img.h, img.rotation)
+        }
+    }
 
     /** Bounding box of a rectangle rotated around its centre by [rotationDeg]. */
     fun rotatedAABB(l: Float, t: Float, r: Float, b: Float, rotationDeg: Float): FloatArray {

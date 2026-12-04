@@ -79,7 +79,8 @@ data class NoteCanvasCallbacks(
     val selectionMoveBy: (Float, Float) -> Unit = { _, _ -> },
     val endSelectionMove: () -> Unit = {},
     val onTap: (String, Float, Float) -> Unit = { _, _, _ -> },
-    val onLassoTap: () -> Unit = {},
+    /** Tap with the lasso tool (page-local coords): selects a locked image or clears. */
+    val onLassoTap: (String, Float, Float) -> Unit = { _, _, _ -> },
     /** Text selection: tap / long-press on a page at page-local coords. */
     val onTextTap: (String, Float, Float, Boolean) -> Unit = { _, _, _, _ -> },
     /** Tap on the page while a text selection is active → dismiss the selection. */
@@ -94,6 +95,10 @@ data class NoteCanvasCallbacks(
     val laserClear: () -> Unit = {},
     /** Straighten the live highlighter stroke (pen held still). */
     val strokeStraighten: () -> Unit = {},
+    /** Image placement (tap to place / drag to size the next pending image). */
+    val placeBegin: (String, InkPoint) -> Unit = { _, _ -> },
+    val placeMove: (InkPoint) -> Unit = {},
+    val placeEnd: () -> Unit = {},
     /** Closed pen loop became a lasso selection ("circle to lasso"). */
     val lassoFromPoints: (String, List<InkPoint>) -> Unit = { _, _ -> },
     /** Selection box transforms (resize handles / rotation handle). */
@@ -154,6 +159,7 @@ private const val MODE_MOVE = 4
 private const val MODE_ZOOM = 5
 private const val MODE_LASER = 6
 private const val MODE_HANDLE = 7
+private const val MODE_PLACE = 8
 
 /** Handles of the selection box (corners, edge midpoints, rotation). */
 private const val HANDLE_TL = 0
@@ -191,9 +197,9 @@ fun NoteCanvas(
     liveStroke: StrokeDto?,
     liveLasso: List<InkPoint>?,
     textSelectionActive: Boolean = false,
-    laserTrail: List<InkPoint>? = null,
-    laserDrawing: Boolean = false,
-    laserDurationSec: Int = 3,
+    pendingImageCount: Int = 0,
+    livePlaceRect: FloatArray? = null,
+    livePlacePage: String? = null,
     snapGuides: List<SnapGuide> = emptyList(),
     transformAngle: Float? = null,
     callbacks: NoteCanvasCallbacks,
@@ -216,22 +222,6 @@ fun NoteCanvas(
     var liveShapePageId by remember { mutableStateOf<String?>(null) }
     var liveShape by remember { mutableStateOf<QuadRect?>(null) }
     var lassoPageId by remember { mutableStateOf<String?>(null) }
-
-    // Laser trail: fully visible while drawing, then it dwells for the
-    // configured number of seconds and fades out quickly.
-    val laserAlpha = remember { Animatable(1f) }
-    LaunchedEffect(laserDrawing, laserTrail) {
-        if (laserDrawing) {
-            laserAlpha.snapTo(1f)
-        } else if (laserTrail != null) {
-            kotlinx.coroutines.delay(laserDurationSec.coerceIn(1, 30) * 1000L)
-            laserAlpha.animateTo(0f, tween(LASER_FADE_MS))
-            cb.value.laserClear()
-        }
-    }
-    LaunchedEffect(state.tool) {
-        if (state.tool != Tool.LASER && laserTrail != null) cb.value.laserClear()
-    }
 
     val pictureCache = remember { HashMap<String, Pair<Long, Picture>>() }
 
@@ -403,6 +393,18 @@ fun NoteCanvas(
                                 )
                             }
                         }
+                        pendingImageCount > 0 -> {
+                            val hit = layoutState.value.pageAt(downContent.x, downContent.y)
+                            if (hit != null) {
+                                mode = MODE_PLACE
+                                pageId = hit.id
+                                pageTop = layoutState.value.topOf(hit.id) ?: 0f
+                                cb.value.placeBegin(
+                                    hit.id,
+                                    InkPoint(downContent.x, downContent.y - pageTop, 0f, down.uptimeMillis)
+                                )
+                            }
+                        }
                         else -> if (effectiveTool == Tool.LASER) {
                             // Laser pointer works with any pointer type (stylus, finger, mouse).
                             mode = MODE_LASER
@@ -460,6 +462,9 @@ fun NoteCanvas(
                             )
                             MODE_LASER -> cb.value.laserMove(
                                 InkPoint(contentP.x, contentP.y, 0f, active.uptimeMillis)
+                            )
+                            MODE_PLACE -> cb.value.placeMove(
+                                InkPoint(contentP.x, contentP.y - pageTop, 0f, active.uptimeMillis)
                             )
                             MODE_HANDLE -> {
                                 val lx = contentP.x
@@ -521,7 +526,7 @@ fun NoteCanvas(
                         // Palm rejection: while working with a stylus, ignore touch pointers.
                         val workingWithStylus = isStylus &&
                             (mode == MODE_DRAW || mode == MODE_ERASE || mode == MODE_LASSO ||
-                                mode == MODE_MOVE || mode == MODE_LASER || mode == MODE_HANDLE)
+                                mode == MODE_MOVE || mode == MODE_LASER || mode == MODE_HANDLE || mode == MODE_PLACE)
                         if (workingWithStylus && pressed.any { it.type == PointerType.Touch }) {
                             pressed.firstOrNull { it.id == activeId && it.type != PointerType.Touch }
                                 ?.let { processActive(it) }
@@ -548,6 +553,8 @@ fun NoteCanvas(
                                 MODE_MOVE -> cb.value.endSelectionMove()
                                 MODE_LASER -> cb.value.laserEnd()
                                 MODE_HANDLE -> cb.value.selectionTransformEnd()
+                        MODE_PLACE -> cb.value.placeEnd()
+                                MODE_PLACE -> cb.value.placeEnd()
                             }
                             mode = MODE_ZOOM
                             continue
@@ -636,7 +643,11 @@ fun NoteCanvas(
                                         cb.value.onTap(it.id, cp.x, cp.y - t)
                                     }
                                 } else if (s2.tool == Tool.LASSO) {
-                                    cb.value.onLassoTap()
+                                    val cp = zoom.screenToContent(down.position)
+                                    layoutState.value.pageAt(cp.x, cp.y)?.let { pg ->
+                                        val t = layoutState.value.topOf(pg.id) ?: 0f
+                                        cb.value.onLassoTap(pg.id, cp.x, cp.y - t)
+                                    } ?: cb.value.onLassoTap("", cp.x, cp.y)
                                 } else if (
                                     s2.tool != Tool.TEXT_SELECT &&
                                     s2.tool in FINGER_TEXT_SELECT_TOOLS &&
@@ -755,27 +766,20 @@ fun NoteCanvas(
                 }
             }
 
-            // laser pointer trail: soft glow + bright core, constant on-screen width
-            laserTrail?.let { pts ->
-                if (pts.isNotEmpty()) {
-                    val cfg = state.penConfigs[Tool.LASER] ?: PenConfig(0xFFFF453A, 6f)
-                    val base = cfg.size.dp.toPx() / zoom.scale
-                    val a = laserAlpha.value
-                    val col = Color(cfg.color)
-                    val path = Path()
-                    path.moveTo(pts[0].x, pts[0].y)
-                    for (i in 1 until pts.size) path.lineTo(pts[i].x, pts[i].y)
-                    if (pts.size == 1) path.lineTo(pts[0].x + 0.01f, pts[0].y)
-                    val glow = Stroke(width = base * 3.4f, cap = StrokeCap.Round, join = StrokeJoin.Round)
-                    val mid = Stroke(width = base * 1.9f, cap = StrokeCap.Round, join = StrokeJoin.Round)
-                    val core = Stroke(width = base * 0.9f, cap = StrokeCap.Round, join = StrokeJoin.Round)
-                    drawPath(path, col.copy(alpha = 0.22f * a), style = glow)
-                    drawPath(path, col.copy(alpha = 0.6f * a), style = mid)
-                    drawPath(path, Color.White.copy(alpha = 0.95f * a), style = core)
-                    val head = Offset(pts.last().x, pts.last().y)
-                    drawCircle(col.copy(alpha = 0.55f * a), radius = base * 2.2f, center = head)
-                    drawCircle(Color.White.copy(alpha = a), radius = base * 0.9f, center = head)
-                }
+            // live image placement rectangle (tap = default size, drag = fit inside)
+            livePlaceRect?.let { r ->
+                val top = livePlacePage?.let { layout.topOf(it) } ?: 0f
+                drawRect(
+                    color = selectionColor.copy(alpha = 0.15f),
+                    topLeft = Offset(r[0], r[1] + top),
+                    size = Size(r[2] - r[0], r[3] - r[1])
+                )
+                drawRect(
+                    color = selectionColor,
+                    topLeft = Offset(r[0], r[1] + top),
+                    size = Size(r[2] - r[0], r[3] - r[1]),
+                    style = Stroke(width = 1.5f / zoom.scale, pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f / zoom.scale, 6f / zoom.scale)))
+                )
             }
 
             // live shape preview (fill + opaque outline, same math as committed ink)

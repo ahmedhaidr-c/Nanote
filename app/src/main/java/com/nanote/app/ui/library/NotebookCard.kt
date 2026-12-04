@@ -114,7 +114,7 @@ fun NotebookGridCard(
     Card(
         modifier = modifier
             .fillMaxWidth()
-            .aspectRatio(0.9f)
+            .aspectRatio(0.76f)
             .combinedClickable(onClick = onClick, onLongClick = onLongClick),
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -132,10 +132,10 @@ fun NotebookGridCard(
                         bitmap = thumb.asImageBitmap(),
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxWidth().aspectRatio(0.9f)
+                        modifier = Modifier.fillMaxWidth().aspectRatio(0.76f)
                     )
                 } else {
-                    CoverFallback(notebook, Modifier.fillMaxWidth().aspectRatio(0.9f))
+                    CoverFallback(notebook, Modifier.fillMaxWidth().aspectRatio(0.76f))
                 }
                 if (notebook.kind == "PDF") {
                     Surface2(

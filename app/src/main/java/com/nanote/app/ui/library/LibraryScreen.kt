@@ -11,6 +11,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -47,6 +48,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
@@ -657,7 +659,7 @@ private fun HomeContent(
     var sortMenuOpen by remember { mutableStateOf(false) }
     val today = remember { DateFormat.getDateInstance(DateFormat.FULL).format(Date()) }
     val searching = searchOpen && state.query.isNotBlank()
-    // Compact cards: three columns on phones, four on tablets.
+    // Notewise-like portrait covers: three columns on phones, four on tablets.
     val gridColumns = 3
 
     AppHeader(
@@ -681,15 +683,34 @@ private fun HomeContent(
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 120.dp),
             modifier = Modifier.fillMaxSize()
         ) {
-            // ---- Folders shelf (root only) ----
-            if (currentFolder == null && state.folders.isNotEmpty() && !searching) {
+            // ---- Breadcrumb (folder path) ----
+            if (currentFolder != null) {
+                item(key = "breadcrumb") {
+                    FolderBreadcrumb(
+                        path = remember(currentFolder.id, state.folders) { folderPath(state.folders, currentFolder) },
+                        onHome = { onClearFolder(); vm.setQuery("") },
+                        onOpen = { vm.setFolder(it.id) }
+                    )
+                    Spacer(Modifier.height(10.dp))
+                }
+            }
+
+            // ---- Folders shelf (sub-folders of the current level) ----
+            val shelfFolders = state.folders.filter {
+                (it.parentId == null && currentFolder == null) ||
+                    (currentFolder != null && it.parentId == currentFolder.id)
+            }
+            if (shelfFolders.isNotEmpty() && !searching) {
                 item(key = "folders-header") {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        SectionTitle(stringResource(R.string.nav_folders), Icons.Rounded.Folder)
+                        SectionTitle(
+                        if (currentFolder == null) stringResource(R.string.nav_folders) else stringResource(R.string.subfolders),
+                        Icons.Rounded.Folder
+                    )
                         Spacer(Modifier.weight(1f))
                         TextButton(onClick = onNewFolder) {
                             Icon(Icons.Rounded.CreateNewFolder, null, Modifier.size(18.dp))
@@ -704,8 +725,8 @@ private fun HomeContent(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         contentPadding = PaddingValues(bottom = 6.dp)
                     ) {
-                        items(state.folders.size, key = { state.folders[it].id }) { i ->
-                            val folder = state.folders[i]
+                        items(shelfFolders.size, key = { shelfFolders[it].id }) { i ->
+                            val folder = shelfFolders[i]
                             FolderTile(
                                 folder = folder,
                                 count = state.folderCounts[folder.id] ?: 0,
@@ -881,6 +902,69 @@ private fun FolderTile(
                 text = { Text(stringResource(R.string.delete), color = MaterialTheme.colorScheme.error) },
                 leadingIcon = { Icon(Icons.Rounded.Delete, null, tint = MaterialTheme.colorScheme.error) },
                 onClick = { menuOpen = false; onDelete() }
+            )
+        }
+    }
+}
+
+/** Ancestors of [folder] from the top level down to it. */
+private fun folderPath(all: List<FolderEntity>, folder: FolderEntity): List<FolderEntity> {
+    val byId = all.associateBy { it.id }
+    val path = ArrayList<FolderEntity>()
+    var cur: FolderEntity? = folder
+    var guard = 0
+    while (cur != null && guard++ < 32) {
+        path.add(0, cur)
+        cur = cur.parentId?.let { byId[it] }
+    }
+    return path
+}
+
+/** Notewise-style folder path: Home > Folder > Sub-folder (tap to jump). */
+@Composable
+private fun FolderBreadcrumb(
+    path: List<FolderEntity>,
+    onHome: () -> Unit,
+    onOpen: (FolderEntity) -> Unit
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+            .padding(horizontal = 6.dp, vertical = 4.dp)
+    ) {
+        Icon(
+            Icons.Rounded.Home,
+            contentDescription = stringResource(R.string.nav_home),
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier
+                .size(30.dp)
+                .clip(CircleShape)
+                .clickable(onClick = onHome)
+                .padding(6.dp)
+        )
+        path.forEachIndexed { i, folder ->
+            Icon(
+                Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(16.dp)
+            )
+            val last = i == path.lastIndex
+            Text(
+                text = folder.name,
+                style = MaterialTheme.typography.labelLarge,
+                color = if (last) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                fontWeight = if (last) FontWeight.Bold else FontWeight.Normal,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(enabled = !last) { onOpen(folder) }
+                    .padding(horizontal = 6.dp, vertical = 5.dp)
             )
         }
     }

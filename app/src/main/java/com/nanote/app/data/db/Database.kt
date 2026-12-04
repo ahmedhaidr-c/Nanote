@@ -20,7 +20,9 @@ data class FolderEntity(
     @PrimaryKey val id: String,
     val name: String,
     val colorIndex: Int = 0,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    /** Parent folder id (null = top level). Folders can be nested. */
+    val parentId: String? = null
 )
 
 @Entity(
@@ -208,9 +210,16 @@ val MIGRATION_2_3 = object : Migration(2, 3) {
     }
 }
 
+/** Adds folders.parentId (nested folders) without touching existing data. */
+val MIGRATION_3_4 = object : Migration(3, 4) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE folders ADD COLUMN parentId TEXT")
+    }
+}
+
 @Database(
     entities = [FolderEntity::class, NotebookEntity::class, PageEntity::class],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {

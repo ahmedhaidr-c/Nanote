@@ -81,6 +81,9 @@ fun EditorScreen(
     val snapGuides by vm.snapGuides.collectAsStateWithLifecycle()
     val transformAngle by vm.transformAngle.collectAsStateWithLifecycle()
     val handwritingBusy by vm.handwritingBusy.collectAsStateWithLifecycle()
+    val pendingImages by vm.pendingImages.collectAsStateWithLifecycle()
+    val livePlaceRect by vm.livePlaceRect.collectAsStateWithLifecycle()
+    val livePlacePage by vm.livePlacePage.collectAsStateWithLifecycle()
 
     val settingsVm: SettingsViewModel = hiltViewModel()
     val settings by settingsVm.settings.collectAsStateWithLifecycle()
@@ -100,6 +103,11 @@ fun EditorScreen(
     // Recognized handwriting waiting for the user's confirmation (pageId to text).
     var handwritingResult by remember { mutableStateOf<Pair<String, String>?>(null) }
     var recognizing by remember { mutableStateOf(false) }
+    // Image tool state.
+    var imageSourceOpen by remember { mutableStateOf(false) }
+    var imagePanelOpen by remember { mutableStateOf(false) }
+    var cropBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var cropTarget by remember { mutableStateOf<com.nanote.app.domain.ImageDto?>(null) }
 
     val failedMsg = stringResource(R.string.failed)
 
@@ -129,7 +137,11 @@ fun EditorScreen(
                     newTextAt = Triple(pageId, x, y)
                 }
             },
-            onLassoTap = { vm.clearSelection() },
+            onLassoTap = { p, x, y ->
+                // A tap on a locked image selects it (so it can be unlocked);
+                // any other tap just clears the selection.
+                if (!vm.tapSelectLocked(p, x, y)) vm.clearSelection()
+            },
             onTextTap = { pageId, x, y, longPress ->
                 if (longPress) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                 vm.textSelectAt(pageId, x, y, longPress)
@@ -149,7 +161,10 @@ fun EditorScreen(
             selectionRotateBegin = vm::beginSelectionRotation,
             selectionResize = vm::selectionResize,
             selectionRotate = vm::selectionRotate,
-            selectionTransformEnd = vm::endSelectionTransform
+            selectionTransformEnd = vm::endSelectionTransform,
+            placeBegin = vm::placeBegin,
+            placeMove = vm::placeMove,
+            placeEnd = vm::placeEnd
         )
     }
 
@@ -168,9 +183,26 @@ fun EditorScreen(
         }
     }
 
+    // Image sources: gallery (multi-select), camera, clipboard; plus the
+    // replace-image picker. Picked images are queued and placed on the canvas.
     val imagePicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri -> uri?.let(vm::addImage) }
+        ActivityResultContracts.GetMultipleContents()
+    ) { uris -> vm.importImages(uris) }
+    var cameraUri by remember { mutableStateOf<android.net.Uri?>(null) }
+    val cameraPicker = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        if (ok) cameraUri?.let { vm.importImages(listOf(it)) }
+        cameraUri = null
+    }
+    val replacePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let(vm::replaceSelectedImage)
+    }
+    fun launchCamera() {
+        val dir = java.io.File(context.cacheDir, "camera").apply { mkdirs() }
+        val file = java.io.File(dir, "shot_${System.currentTimeMillis()}.jpg")
+        val uri = androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file)
+        cameraUri = uri
+        runCatching { cameraPicker.launch(uri) }
+    }
 
     fun exportsDir(): File = File(context.cacheDir, "exports").apply { mkdirs() }
 
@@ -228,14 +260,75 @@ fun EditorScreen(
                         liveStroke = liveStroke,
                         liveLasso = liveLasso,
                         textSelectionActive = textSelection != null,
-                        laserTrail = laserTrail,
-                        laserDrawing = laserDrawing,
-                        laserDurationSec = state.laserDurationSec,
+                        pendingImageCount = pendingImages.size,
+                        livePlaceRect = livePlaceRect,
+                        livePlacePage = livePlacePage,
                         snapGuides = snapGuides,
                         transformAngle = transformAngle,
                         callbacks = callbacks,
                         modifier = Modifier.fillMaxSize()
                     )
+
+                    // Laser pointer: separate drawing layer (never saved).
+                    LaserOverlay(
+                        zoom = zoom,
+                        trail = laserTrail,
+                        drawing = laserDrawing,
+                        active = state.tool == Tool.LASER,
+                        style = state.laserStyle,
+                        color = (state.penConfigs[Tool.LASER] ?: com.nanote.app.domain.PenConfig(0xFFFF453A, 6f)).color,
+                        sizeDp = (state.penConfigs[Tool.LASER] ?: com.nanote.app.domain.PenConfig(0xFFFF453A, 6f)).size,
+                        trailDp = state.laserTrailDp,
+                        durationSec = state.laserDurationSec,
+                        fadeMs = state.laserFadeMs,
+                        onClear = vm::laserClear,
+                        modifier = Modifier.fillMaxSize()
+                    )
+
+                    // Image appearance panel (single selected image).
+                    if (imagePanelOpen) {
+                        val img = vm.selectedImage()
+                        if (img != null) {
+                            ImageSettingsPanel(
+                                image = img,
+                                onChange = { newImg -> vm.updateSelectedImage { _ -> newImg } },
+                                onClose = {
+                                    imagePanelOpen = false
+                                    vm.endImageEdit()
+                                },
+                                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp)
+                            )
+                        } else {
+                            imagePanelOpen = false
+                        }
+                    }
+
+                    // Pending image placement banner.
+                    if (pendingImages.isNotEmpty()) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
+                            shadowElevation = 6.dp,
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .windowInsetsPadding(WindowInsets.navigationBars)
+                                .padding(bottom = 96.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
+                            ) {
+                                Text(
+                                    stringResource(R.string.place_image_hint, pendingImages.size),
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                                androidx.compose.material3.TextButton(onClick = vm::cancelPlacement) {
+                                    Text(stringResource(R.string.cancel))
+                                }
+                            }
+                        }
+                    }
 
                     // ---- Lasso selection context bar (above the selection) ----
                     SelectionContextLayer(
@@ -263,7 +356,18 @@ fun EditorScreen(
                         onShare = { TextActions.share(context, vm.selectedElementsText()) },
                         onDismiss = vm::clearSelection,
                         onPasteWithoutSelection = { vm.pasteClipboard() },
-                        canConvertHandwriting = vm.selectionHasHandwriting() && vm.handwritingRecognitionAvailable()
+                        canConvertHandwriting = vm.selectionHasHandwriting() && vm.handwritingRecognitionAvailable(),
+                        onCropImage = {
+                            val img = vm.selectedImage() ?: return@SelectionContextLayer
+                            cropTarget = img
+                            scope.launch { cropBitmap = vm.decodeImageForEdit(img.path) }
+                        },
+                        onImageAppearance = {
+                            vm.beginImageEdit()
+                            imagePanelOpen = true
+                        },
+                        onReplaceImage = { replacePicker.launch(arrayOf("image/*")) },
+                        onToggleLockImage = vm::toggleLockSelectedImages
                     )
 
                     // Floating page counter at the far right, shown while flipping pages.
@@ -369,7 +473,7 @@ fun EditorScreen(
                         onSaveShapePreset = vm::saveShapePreset,
                         onApplyShapePreset = vm::applyShapePreset,
                         onDeleteShapePreset = vm::deleteShapePreset,
-                        onImage = { imagePicker.launch(arrayOf("image/*")) },
+                        onImage = { imageSourceOpen = true },
                         onAddPage = { vm.addPage(state.currentPage) },
                         onDeletePage = { if (state.pages.size > 1) vm.deletePage(state.currentPage) },
                         onTemplate = { templateOpen = true },
@@ -389,6 +493,9 @@ fun EditorScreen(
                         onDeletePreset = vm::deletePenPreset,
                         onToolbarOrderChange = vm::setToolbarTools,
                         onLaserDurationChange = vm::setLaserDuration,
+                        onLaserStyleChange = vm::setLaserStyle,
+                        onLaserTrailChange = vm::setLaserTrailDp,
+                        onLaserFadeChange = vm::setLaserFadeMs,
                         onLassoSettingsChange = vm::updateLassoSettings,
                         onHighlighterStraight = vm::setHighlighterStraight,
                         modifier = dockModifier
@@ -427,6 +534,37 @@ fun EditorScreen(
     }
 
     // ---- dialogs ----
+
+    if (imageSourceOpen) {
+        ImageSourceSheet(
+            onDismiss = { imageSourceOpen = false },
+            onGallery = { imageSourceOpen = false; imagePicker.launch("image/*") },
+            onCamera = { imageSourceOpen = false; launchCamera() },
+            onClipboard = {
+                imageSourceOpen = false
+                if (!vm.importClipboardImage(context)) {
+                    Toast.makeText(context, context.getString(R.string.clipboard_no_image), Toast.LENGTH_SHORT).show()
+                }
+            }
+        )
+    }
+
+    cropTarget?.let { target ->
+        if (cropBitmap != null) {
+            ImageCropDialog(
+                image = target,
+                bitmap = cropBitmap,
+                onDismiss = { cropTarget = null; cropBitmap = null },
+                onApply = { crop ->
+                    vm.beginImageEdit()
+                    vm.updateSelectedImage { it.copy(crop = crop) }
+                    vm.endImageEdit()
+                    cropTarget = null
+                    cropBitmap = null
+                }
+            )
+        }
+    }
 
     if (renameOpen && state.notebook != null) {
         com.nanote.app.ui.library.TextInputDialog(
@@ -553,7 +691,11 @@ private fun SelectionContextLayer(
     onShare: () -> Unit,
     onDismiss: () -> Unit,
     onPasteWithoutSelection: () -> Unit,
-    canConvertHandwriting: Boolean
+    canConvertHandwriting: Boolean,
+    onCropImage: () -> Unit,
+    onImageAppearance: () -> Unit,
+    onReplaceImage: () -> Unit,
+    onToggleLockImage: () -> Unit
 ) {
     val pid = state.selectedPageId
     val content = pid?.let { state.contents[it] }
@@ -591,6 +733,7 @@ private fun SelectionContextLayer(
     }
     val hasText = content.texts.any { it.id in sel }
     val canConvert = canConvertHandwriting
+    val selectedImage = if (sel.size == 1) content.images.firstOrNull { it.id in sel } else null
     var barWidth by remember { mutableStateOf(0) }
     var barHeight by remember { mutableStateOf(0) }
     val top = layout.topOf(pid) ?: 0f
@@ -613,8 +756,14 @@ private fun SelectionContextLayer(
                 hasText = hasText,
                 canPaste = state.hasClipboard,
                 handwritingBusy = handwritingBusy,
-                askAiAvailable = askAiAvailable
+                askAiAvailable = askAiAvailable,
+                imageSelected = selectedImage != null,
+                imageLocked = selectedImage?.locked == true
             ),
+            onCropImage = onCropImage,
+            onImageAppearance = onImageAppearance,
+            onReplaceImage = onReplaceImage,
+            onToggleLockImage = onToggleLockImage,
             onDuplicate = onDuplicate, onCopy = onCopy, onCut = onCut, onPaste = onPaste,
             onDelete = onDelete, onGroup = onGroup, onUngroup = onUngroup, onToFront = onToFront,
             onToBack = onToBack, onRecolor = onRecolor, onConvertHandwriting = onConvertHandwriting,

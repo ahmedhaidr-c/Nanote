@@ -1,6 +1,11 @@
 package com.nanote.app.ui.editor
 
 import android.graphics.Bitmap
+import kotlin.math.min
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import android.content.Context
+import android.content.ClipboardManager
 import android.net.Uri
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
@@ -14,6 +19,7 @@ import com.nanote.app.data.db.PageEntity
 import com.nanote.app.domain.EraserMode
 import com.nanote.app.domain.ImageDto
 import com.nanote.app.domain.InkPoint
+import com.nanote.app.domain.LaserStyle
 import com.nanote.app.domain.LassoSettings
 import com.nanote.app.domain.PageContentDto
 import com.nanote.app.domain.PageTemplate
@@ -64,6 +70,12 @@ data class EditorUiState(
     ),
     /** Seconds the laser trail stays on screen after the pointer stops. */
     val laserDurationSec: Int = 3,
+    /** Laser style: DOT / LINE / DELAY (see [LaserStyle]). */
+    val laserStyle: String = LaserStyle.DELAY,
+    /** Screen length (dp) of the comet tail in LINE style. */
+    val laserTrailDp: Int = 220,
+    /** Fade-out duration in milliseconds. */
+    val laserFadeMs: Int = 450,
     /** Toolbar schema version of the persisted settings (see ToolSettings.toolbarVersion). */
     val toolbarVersion: Int = 0,
     /** Lasso / selection preferences. */
@@ -244,6 +256,9 @@ class EditorViewModel @Inject constructor(
                                 )
                             ),
                             laserDurationSec = ts.laserDurationSec.coerceIn(1, 30),
+                            laserStyle = ts.laserStyle.takeIf { it in LaserStyle.ALL } ?: LaserStyle.DELAY,
+                            laserTrailDp = ts.laserTrailDp.coerceIn(60, 600),
+                            laserFadeMs = ts.laserFadeMs.coerceIn(150, 1500),
                             lassoSettings = ts.lasso,
                             hlStraight = ts.hlStraight,
                             hasClipboard = !clipboard.content.isEmpty,
@@ -471,6 +486,9 @@ class EditorViewModel @Inject constructor(
             laserColor = laser.color,
             laserSize = laser.size,
             laserDurationSec = s.laserDurationSec,
+            laserStyle = s.laserStyle,
+            laserTrailDp = s.laserTrailDp,
+            laserFadeMs = s.laserFadeMs,
             hlStraight = s.hlStraight,
             lasso = s.lassoSettings,
             toolbarVersion = ToolSettings.TOOLBAR_VERSION
@@ -638,6 +656,8 @@ class EditorViewModel @Inject constructor(
     /** Pointer lifted: the trail stays for [EditorUiState.laserDurationSec] seconds, then fades. */
     fun laserEnd() {
         laserDrawing.value = false
+        // Dot style leaves no trail: it vanishes the moment the pointer lifts.
+        if (_state.value.laserStyle == LaserStyle.DOT) laserClear()
     }
 
     /** Removes the trail from the screen immediately. */
@@ -649,6 +669,23 @@ class EditorViewModel @Inject constructor(
 
     fun setLaserDuration(seconds: Int) {
         _state.update { it.copy(laserDurationSec = seconds.coerceIn(1, 30)) }
+        persistToolSettings()
+    }
+
+    fun setLaserStyle(style: String) {
+        if (style !in LaserStyle.ALL) return
+        laserClear()
+        _state.update { it.copy(laserStyle = style) }
+        persistToolSettings()
+    }
+
+    fun setLaserTrailDp(dp: Int) {
+        _state.update { it.copy(laserTrailDp = dp.coerceIn(60, 600)) }
+        persistToolSettings()
+    }
+
+    fun setLaserFadeMs(ms: Int) {
+        _state.update { it.copy(laserFadeMs = ms.coerceIn(150, 1500)) }
         persistToolSettings()
     }
 
@@ -846,7 +883,7 @@ class EditorViewModel @Inject constructor(
             if (elementInPolygon(SelectionGeometry.textBBox(t), poly, settings.fullOnly)) hits += t.id
         }
         content.images.forEach { img ->
-            if (!settings.accepts(LassoSettings.KIND_IMAGE)) return@forEach
+            if (!settings.accepts(LassoSettings.KIND_IMAGE) || img.locked) return@forEach
             if (elementInPolygon(SelectionGeometry.imageBBox(img), poly, settings.fullOnly)) hits += img.id
         }
         if (hits.isEmpty()) {
@@ -923,7 +960,7 @@ class EditorViewModel @Inject constructor(
     fun selectionMoveBy(dx: Float, dy: Float) {
         val pageId = _state.value.selectedPageId ?: return
         val sel = _state.value.selection
-        if (sel.isEmpty() || (dx == 0f && dy == 0f)) return
+        if (sel.isEmpty() || (dx == 0f && dy == 0f) || selectionHasLockedImage()) return
         var ndx = dx
         var ndy = dy
         if (_state.value.lassoSettings.snapToAlign) {
@@ -1006,6 +1043,7 @@ class EditorViewModel @Inject constructor(
         val s = _state.value
         val pageId = s.selectedPageId ?: return
         val content = s.contents[pageId] ?: return
+        if (selectionHasLockedImage()) return
         transformPageId = pageId
         transformOrig = content
         transformBox = SelectionGeometry.selectionBBox(content, s.selection)
@@ -1802,6 +1840,205 @@ class EditorViewModel @Inject constructor(
             commit(UndoOp.ContentAdded(page.id, images = listOf(img)))
         }
     }
+
+    // ---------------- image tool: placement, editing, crop, replace ----------------
+
+    /** Image waiting to be placed on the canvas (tap to place / drag to size). */
+    data class PendingImage(val path: String, val srcW: Int, val srcH: Int)
+
+    private val _pendingImages = MutableStateFlow<List<PendingImage>>(emptyList())
+    /** Images picked by the user that still have to be placed (in picking order). */
+    val pendingImages: StateFlow<List<PendingImage>> = _pendingImages.asStateFlow()
+
+    /** Live rectangle (page-local l,t,r,b) while dragging to place an image. */
+    val livePlaceRect = MutableStateFlow<FloatArray?>(null)
+
+    /** Page (id) the live placement rectangle belongs to. */
+    val livePlacePage = MutableStateFlow<String?>(null)
+    private var placePageId: String? = null
+    private var placeStart: InkPoint? = null
+
+    /** Copies every picked image into the notebook and queues it for placement. */
+    fun importImages(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            val pending = ArrayList(_pendingImages.value)
+            uris.forEach { uri ->
+                val res = noteStore.importImage(notebookId, uri) ?: return@forEach
+                pending += PendingImage(res.first, res.second[0], res.second[1])
+            }
+            _pendingImages.value = pending
+        }
+    }
+
+    /** Imports the image currently on the system clipboard (if any). */
+    fun importClipboardImage(context: Context): Boolean {
+        val clip = (context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager)?.primaryClip
+        val uri = clip?.getItemAt(0)?.uri
+        if (uri != null) {
+            importImages(listOf(uri))
+            return true
+        }
+        return false
+    }
+
+    fun hasPendingImages(): Boolean = _pendingImages.value.isNotEmpty()
+
+    /** Tap/drag on the canvas while images are pending: starts sizing the placement. */
+    fun placeBegin(pageId: String, p: InkPoint) {
+        if (_pendingImages.value.isEmpty()) return
+        placePageId = pageId
+        placeStart = p
+        livePlacePage.value = pageId
+        livePlaceRect.value = floatArrayOf(p.x, p.y, p.x, p.y)
+    }
+
+    fun placeMove(p: InkPoint) {
+        val start = placeStart ?: return
+        livePlaceRect.value = floatArrayOf(
+            min(start.x, p.x), min(start.y, p.y), max(start.x, p.x), max(start.y, p.y)
+        )
+    }
+
+    /** Finishes the placement: the image keeps its aspect ratio inside the dragged box. */
+    fun placeEnd() {
+        val rect = livePlaceRect.value
+        val pageId = placePageId
+        val start = placeStart
+        livePlaceRect.value = null
+        livePlacePage.value = null
+        placePageId = null
+        placeStart = null
+        if (pageId == null) return
+        val next = _pendingImages.value.firstOrNull() ?: return
+        val page = _state.value.pages.firstOrNull { it.id == pageId } ?: return
+        val dragged = rect != null && (rect[2] - rect[0]) > 24f && (rect[3] - rect[1]) > 24f
+        val aspect = next.srcH.toFloat() / next.srcW.coerceAtLeast(1)
+        var w: Float
+        var h: Float
+        if (dragged && rect != null) {
+            // Largest box with the image aspect inside the dragged rectangle.
+            val bw = rect[2] - rect[0]
+            val bh = rect[3] - rect[1]
+            if (bw / bh > 1f / aspect) {
+                h = bh; w = h / aspect
+            } else {
+                w = bw; h = w * aspect
+            }
+        } else {
+            w = (page.width * 0.6f).coerceAtMost(360f)
+            h = w * aspect
+            if (h > page.height * 0.6f) {
+                h = page.height * 0.6f
+                w = h / aspect
+            }
+        }
+        val l = if (dragged && rect != null) rect[0] + ((rect[2] - rect[0]) - w) / 2f else (start?.x ?: page.width / 2f) - w / 2f
+        val t = if (dragged && rect != null) rect[1] + ((rect[3] - rect[1]) - h) / 2f else (start?.y ?: page.height / 2f) - h / 2f
+        val img = ImageDto(
+            id = noteStore.newId(),
+            x = l.coerceIn(0f, (page.width - w).coerceAtLeast(0f)),
+            y = t.coerceIn(0f, (page.height - h).coerceAtLeast(0f)),
+            w = w, h = h, path = next.path
+        )
+        commit(UndoOp.ContentAdded(pageId, images = listOf(img)))
+        _state.update { it.copy(selection = setOf(img.id), selectedPageId = pageId) }
+        _pendingImages.value = _pendingImages.value.drop(1)
+    }
+
+    fun cancelPlacement() {
+        _pendingImages.value = emptyList()
+        livePlaceRect.value = null
+        livePlacePage.value = null
+        placePageId = null
+        placeStart = null
+    }
+
+    /** The selected image when exactly one image is selected (null otherwise). */
+    fun selectedImage(): ImageDto? {
+        val s = _state.value
+        val pageId = s.selectedPageId ?: return null
+        if (s.selection.size != 1) return null
+        val content = s.contents[pageId] ?: return null
+        return content.images.firstOrNull { it.id in s.selection }
+    }
+
+    /** True when the selection contains a locked image (move/resize disabled). */
+    fun selectionHasLockedImage(): Boolean {
+        val s = _state.value
+        val pageId = s.selectedPageId ?: return false
+        val content = s.contents[pageId] ?: return false
+        return content.images.any { it.id in s.selection && it.locked }
+    }
+
+    /** Lasso tap on a locked image selects it so it can be unlocked. */
+    fun tapSelectLocked(pageId: String, x: Float, y: Float): Boolean {
+        val content = _state.value.contents[pageId] ?: return false
+        val hit = content.images.lastOrNull { img ->
+            img.locked && SelectionGeometry.imageBBox(img).let {
+                x >= it[0] && x <= it[2] && y >= it[1] && y <= it[3]
+            }
+        } ?: return false
+        _state.update { it.copy(selection = setOf(hit.id), selectedPageId = pageId) }
+        return true
+    }
+
+    private var imageEditSnapshot: PageContentDto? = null
+
+    /** Opens an editing session (appearance / crop): live edits, one undo step at the end. */
+    fun beginImageEdit() {
+        val s = _state.value
+        val pageId = s.selectedPageId ?: return
+        imageEditSnapshot = s.contents[pageId]
+    }
+
+    /** Live update of the selected image (no undo record per tick). */
+    fun updateSelectedImage(transform: (ImageDto) -> ImageDto) {
+        val s = _state.value
+        val pageId = s.selectedPageId ?: return
+        _state.update { st ->
+            val content = st.contents[pageId] ?: return@update st
+            st.copy(
+                contents = st.contents + (pageId to content.copy(
+                    images = content.images.map { if (it.id in st.selection) transform(it) else it }
+                )),
+                versions = st.versions + (pageId to (st.versions[pageId] ?: 0L) + 1L)
+            )
+        }
+        markDirty(pageId)
+    }
+
+    /** Closes the editing session and records a single undo step when something changed. */
+    fun endImageEdit() {
+        val snap = imageEditSnapshot ?: return
+        imageEditSnapshot = null
+        val pageId = _state.value.selectedPageId ?: return
+        val now = _state.value.contents[pageId] ?: return
+        if (now != snap) pushUndo(UndoOp.ContentReplaced(pageId, snap, now))
+    }
+
+    /** Toggles the lock of the selected images (locked images are skipped by the lasso). */
+    fun toggleLockSelectedImages() {
+        val s = _state.value
+        val pageId = s.selectedPageId ?: return
+        val orig = s.contents[pageId] ?: return
+        val sel = s.selection
+        val anyUnlocked = orig.images.any { it.id in sel && !it.locked }
+        val next = orig.copy(images = orig.images.map { if (it.id in sel) it.copy(locked = anyUnlocked) else it })
+        commit(UndoOp.ContentReplaced(pageId, orig, next))
+    }
+
+    /** Replaces the bitmap of the selected image, keeping position, size, rotation and style. */
+    fun replaceSelectedImage(uri: Uri) {
+        viewModelScope.launch {
+            val res = noteStore.importImage(notebookId, uri) ?: return@launch
+            updateSelectedImage { it.copy(path = res.first) }
+        }
+    }
+
+    /** Decoded bitmap for the crop editor (downsampled to keep memory bounded). */
+    suspend fun decodeImageForEdit(rel: String, maxDim: Int = 1400): Bitmap? =
+        withContext(Dispatchers.IO) { noteStore.decodeImageSampled(notebookId, rel, maxDim) }
 
     fun decodeImage(rel: String): Bitmap? = noteStore.decodeImage(notebookId, rel)
 

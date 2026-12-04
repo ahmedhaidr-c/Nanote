@@ -12,6 +12,7 @@ import com.nanote.app.domain.PageTemplate
 import com.nanote.app.pdf.PdfOps
 import com.nanote.app.pdf.PdfRenderManager
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -37,11 +38,13 @@ class LibraryRepository @Inject constructor(
 
     // ---- folders ----
 
-    suspend fun createFolder(name: String): FolderEntity {
+    /** Creates a folder inside [parentId] (null = top level). */
+    suspend fun createFolder(name: String, parentId: String? = null): FolderEntity {
         val f = FolderEntity(
             id = noteStore.newId(),
             name = name.ifBlank { "Folder" },
-            colorIndex = (0..7).random()
+            colorIndex = (0..7).random(),
+            parentId = parentId
         )
         folderDao.upsert(f)
         return f
@@ -52,7 +55,12 @@ class LibraryRepository @Inject constructor(
     }
 
     suspend fun deleteFolder(id: String) {
+        val folder = folderDao.byId(id)
         folderDao.notebooksInFolder(id).forEach { notebookDao.moveToFolder(it.id, null) }
+        // Sub-folders move up to the deleted folder's parent (never lost).
+        folderDao.observeAll().first().filter { it.parentId == id }.forEach { child ->
+            folderDao.upsert(child.copy(parentId = folder?.parentId))
+        }
         folderDao.delete(id)
     }
 

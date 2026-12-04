@@ -102,14 +102,46 @@ class NoteStore @Inject constructor(
     fun imageFile(notebookId: String, relativePath: String): File =
         File(notebookDir(notebookId), relativePath)
 
-    fun decodeImage(notebookId: String, relativePath: String): Bitmap? {
+    /**
+     * Decodes an image for display. Very large photos are downsampled to at most
+     * [maxDim] pixels on their longest side (the original file is kept intact,
+     * this only bounds the memory used while drawing).
+     */
+    fun decodeImage(notebookId: String, relativePath: String, maxDim: Int = 2048): Bitmap? {
         val key = "$notebookId/$relativePath"
         imageCache.get(key)?.let { return it }
         val f = imageFile(notebookId, relativePath)
         if (!f.exists()) return null
-        val bmp = runCatching { BitmapFactory.decodeFile(f.absolutePath) }.getOrNull() ?: return null
+        val bmp = runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(f.absolutePath, bounds)
+            var sample = 1
+            var longest = maxOf(bounds.outWidth, bounds.outHeight)
+            while (longest / 2 >= maxDim) {
+                sample *= 2
+                longest /= 2
+            }
+            BitmapFactory.decodeFile(f.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
+        }.getOrNull() ?: return null
         imageCache.put(key, bmp)
         return bmp
+    }
+
+    /** Downsampled decode for editors (crop dialog), never cached. */
+    fun decodeImageSampled(notebookId: String, relativePath: String, maxDim: Int): Bitmap? {
+        val f = imageFile(notebookId, relativePath)
+        if (!f.exists()) return null
+        return runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(f.absolutePath, bounds)
+            var sample = 1
+            var longest = maxOf(bounds.outWidth, bounds.outHeight)
+            while (longest / 2 >= maxDim) {
+                sample *= 2
+                longest /= 2
+            }
+            BitmapFactory.decodeFile(f.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
+        }.getOrNull()
     }
 
     /** Copies a picked image into the notebook and returns (relativePath, [w, h]). */

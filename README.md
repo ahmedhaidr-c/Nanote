@@ -127,6 +127,47 @@ MIT
 
 ---
 
+## v1.5.0 — Nested Folders, Image Editor & Laser Pointer Pro
+
+### Library
+- **Nested folders**: creating a folder while browsing a folder now creates it
+  *inside* that folder (Room migration adds `folders.parentId`). The Home tab
+  shows top-level folders, a folder shows its sub-folders and its notes, and
+  deleting a folder moves its sub-folders up one level (nothing is lost).
+- **Breadcrumb path** at the top of a folder (Home › Folder › Sub-folder) — tap
+  any crumb to jump back.
+- Notewise-like **portrait covers** for notes and PDFs (narrower cards, 3 per
+  row on phones).
+
+### Image tool
+- Insert from **gallery (multi-select), camera or clipboard**; picked images
+  are queued and placed with a **tap** (default size) or a **drag** (fit into
+  the dragged area, aspect ratio preserved). Several images can be placed one
+  after the other.
+- Selection-box editing from the lasso (move, resize, rotate, snap, copy, cut,
+  duplicate, delete, group) plus image actions in the context bar: **Crop**,
+  **Appearance**, **Replace**, **Lock / Unlock**.
+- **Non-destructive crop** — rectangular, oval or freeform — with a live
+  preview; the original file is untouched and the crop can be reset.
+- **Appearance**: opacity (live), rounded corners, border width / colour /
+  solid or dashed.
+- Locked images are skipped by the lasso so they cannot be moved by accident;
+  a tap on a locked image selects it to unlock.
+- Large photos are downsampled for display (original file kept) and the crop
+  editor works on a bounded copy, keeping memory under control.
+
+### Laser pointer
+- Three styles: **Dot** (glowing dot, no trail), **Line** (comet tail with a
+  configurable length that fades towards its end) and **Delay** (full trail
+  that stays for a configurable time, then fades with a configurable fade
+  duration). Colour, dot size, trail length, linger time and fade are all
+  adjustable with a live animated preview.
+- The laser is drawn on its own layer above the pages (moving it never redraws
+  the document), supports stylus **hover** preview, and is never saved or
+  exported.
+
+---
+
 ## v1.4.0 — Professional Lasso Editing, Templates & Recent Tab
 
 ### Lasso selection & editing (Notewise-style)

@@ -104,7 +104,8 @@ class LibraryViewModel @Inject constructor(
     fun setFolder(id: String?) { folderId.value = id }
     fun setSort(s: LibrarySort) { sort.value = s }
 
-    fun createFolder(name: String) = viewModelScope.launch { repo.createFolder(name) }
+    /** Creates a folder inside the folder being browsed (null = top level). */
+    fun createFolder(name: String) = viewModelScope.launch { repo.createFolder(name, folderId.value) }
     fun renameFolder(id: String, name: String) = viewModelScope.launch { repo.renameFolder(id, name) }
     fun deleteFolder(id: String) = viewModelScope.launch { repo.deleteFolder(id) }
 
