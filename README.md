@@ -127,6 +127,38 @@ MIT
 
 ---
 
+## v1.7.0 — Canvas Gesture Fix & Professional File Gallery
+
+### Fixed
+- **Canvas frozen after the last update** (no finger pan / zoom, no pen input):
+  the laser pointer was drawn on a full-screen layer above the canvas that
+  carried a pointer-input handler; that layer swallowed every gesture before
+  it reached the page. The laser is now drawn *inside* the page canvas — there
+  is no overlay above the canvas any more, so pen and finger gestures always
+  reach the document.
+
+### File gallery (library)
+- **Adaptive grid**: the number of columns is computed from the available width
+  and the density (min 170 dp, preferred 170 / 210 / 250 dp, max ~260 dp per
+  card, gaps 12–20 dp, 20 dp side padding): 2 columns on phones, 3–4 on
+  tablets in portrait, 4–6 in landscape. List view renders 84 dp rows in the
+  same lazy grid.
+- **Cards**: real 3:4 preview, title (2 lines), type badge (PDF badge with the
+  page count), last modified, favourite indicator, more-options menu.
+  Folder cards: colour, icon, name, file count, context menu (open, rename,
+  change colour, delete).
+- **Density** (Compact / Comfortable / Spacious), **view mode**, **sort**
+  (recently modified, recently opened, created, title, type, favourites first)
+  with **ascending / descending** — all persisted and applied instantly.
+- **Multi-select**: long-press → Select (or tap cards in selection mode); the
+  action bar moves the selection to a folder, favourites it, exports the
+  selected notes as PDFs (shared together) or moves them to the bin.
+- "Recent" now orders by the last time a note was **opened** or modified
+  (`openedAt` column, safe migration), and thumbnails are rendered at 480 px
+  for sharper previews on large cards (LRU cache, generated lazily).
+
+---
+
 ## v1.6.0 — Notewise-inspired Library Redesign & Smoother Ink/Laser
 
 ### Writing & laser performance

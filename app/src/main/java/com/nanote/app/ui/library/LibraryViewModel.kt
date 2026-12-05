@@ -20,7 +20,10 @@ import java.io.File
 import javax.inject.Inject
 
 enum class LibraryFilter { ALL, FAVORITES }
-enum class LibrarySort { RECENT, CREATED, TITLE }
+enum class LibrarySort { RECENT, CREATED, TITLE, OPENED, OLDEST, TYPE, FAVORITES }
+
+/** Multi-selection actions on notebooks. */
+enum class NotebookAction { MOVE, FAVORITE, DELETE, EXPORT }
 
 /** Navigation destinations of the library (rail on tablets, bottom bar on phones). */
 enum class LibraryTab { HOME, FAVORITES, RECENT, FOLDERS, PDFS, BIN }
@@ -44,7 +47,9 @@ data class LibraryUiState(
     val sort: LibrarySort = LibrarySort.RECENT,
     val loading: Boolean = true,
     val importing: Boolean = false,
-    val exporting: Boolean = false
+    val exporting: Boolean = false,
+    /** Persisted gallery preferences (grid/list, density, sort, direction). */
+    val prefs: com.nanote.app.data.LibraryPrefs = com.nanote.app.data.LibraryPrefs()
 )
 
 @HiltViewModel
@@ -55,28 +60,38 @@ class LibraryViewModel @Inject constructor(
     val thumbs: ThumbnailRenderer
 ) : ViewModel() {
 
+    init {
+        restorePrefs()
+    }
+
     private val query = MutableStateFlow("")
     private val filter = MutableStateFlow(LibraryFilter.ALL)
     private val kind = MutableStateFlow(LibraryKind.ALL)
     private val recentSearches = MutableStateFlow<List<String>>(emptyList())
     private val folderId = MutableStateFlow<String?>(null)
     private val sort = MutableStateFlow(LibrarySort.RECENT)
+    private val ascending = MutableStateFlow(false)
+    private val viewMode = MutableStateFlow("GRID")
+    private val density = MutableStateFlow(com.nanote.app.data.GridDensity.COMFORTABLE)
     private val importing = MutableStateFlow(false)
     private val exporting = MutableStateFlow(false)
+
+    private data class Quad(val q: String, val f: LibraryFilter, val fid: String?, val s: LibrarySort)
 
     private data class Filters(
         val query: String,
         val filter: LibraryFilter,
         val folderId: String?,
         val sort: LibrarySort,
-        val kind: LibraryKind
+        val kind: LibraryKind,
+        val ascending: Boolean
     )
 
     val state: StateFlow<LibraryUiState> = combine(
         repo.observeNotebooks(),
         repo.observeDeleted(),
         repo.observeFolders(),
-        combine(query, filter, folderId, sort, kind) { q, f, fid, s, k -> Filters(q, f, fid, s, k) },
+        combine(query, filter, folderId, sort) { q, f, fid, s -> Quad(q, f, fid, s) }.combine(kind) { q4, k -> q4 to k }.combine(ascending) { qk, asc -> Filters(qk.first.q, qk.first.f, qk.first.fid, qk.first.s, qk.second, asc) },
         combine(importing, exporting) { i, e -> i to e }
     ) { notebooks, deleted, folders, f, (imp, exp) ->
         var list = notebooks.asSequence()
@@ -87,10 +102,16 @@ class LibraryViewModel @Inject constructor(
         if (f.query.isNotBlank()) {
             list = list.filter { it.title.contains(f.query, ignoreCase = true) }
         }
+        // "Recent" = last modified or opened, whichever is newer.
+        fun recentTs(nb: NotebookEntity) = maxOf(nb.updatedAt, nb.openedAt)
         val sorted = when (f.sort) {
-            LibrarySort.RECENT -> list.sortedByDescending { it.updatedAt }
-            LibrarySort.CREATED -> list.sortedByDescending { it.createdAt }
-            LibrarySort.TITLE -> list.sortedBy { it.title.lowercase() }
+            LibrarySort.RECENT -> if (f.ascending) list.sortedBy { recentTs(it) } else list.sortedByDescending { recentTs(it) }
+            LibrarySort.OLDEST -> list.sortedBy { recentTs(it) }
+            LibrarySort.CREATED -> if (f.ascending) list.sortedBy { it.createdAt } else list.sortedByDescending { it.createdAt }
+            LibrarySort.OPENED -> if (f.ascending) list.sortedBy { it.openedAt } else list.sortedByDescending { it.openedAt }
+            LibrarySort.TITLE -> if (f.ascending) list.sortedBy { it.title.lowercase() } else list.sortedByDescending { it.title.lowercase() }
+            LibrarySort.TYPE -> if (f.ascending) list.sortedBy { it.kind } else list.sortedByDescending { it.kind }
+            LibrarySort.FAVORITES -> list.sortedWith(compareByDescending<NotebookEntity> { it.favorite }.thenByDescending { recentTs(it) })
         }.toList()
         LibraryUiState(
             notebooks = sorted,
@@ -108,7 +129,14 @@ class LibraryViewModel @Inject constructor(
             sort = f.sort,
             loading = false,
             importing = imp,
-            exporting = exp
+            exporting = exp,
+            prefs = com.nanote.app.data.LibraryPrefs(
+                viewMode = viewMode.value,
+                density = density.value.name,
+                sort = sort.value.name,
+                ascending = ascending.value,
+                lastFolderId = folderId.value
+            )
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), LibraryUiState())
 
@@ -120,8 +148,43 @@ class LibraryViewModel @Inject constructor(
     }
     fun setFilter(f: LibraryFilter) { filter.value = f }
     fun setKind(k: LibraryKind) { kind.value = k }
-    fun setFolder(id: String?) { folderId.value = id }
-    fun setSort(s: LibrarySort) { sort.value = s }
+    fun setFolder(id: String?) { folderId.value = id; persistPrefs() }
+    fun setSort(s: LibrarySort) { sort.value = s; persistPrefs() }
+    fun setAscending(a: Boolean) { ascending.value = a; persistPrefs() }
+    fun setViewMode(grid: Boolean) { viewMode.value = if (grid) "GRID" else "LIST"; persistPrefs() }
+    fun setDensity(d: com.nanote.app.data.GridDensity) { density.value = d; persistPrefs() }
+
+    private fun persistPrefs() {
+        viewModelScope.launch {
+            repo.setLibraryPrefs(
+                com.nanote.app.data.LibraryPrefs(viewMode.value, density.value.name, sort.value.name, ascending.value, folderId.value)
+            )
+        }
+    }
+
+    /** Restores the persisted display preferences (called once at start). */
+    fun restorePrefs() {
+        viewModelScope.launch {
+            repo.libraryPrefs.collect { p ->
+                val first = !prefsRestored
+                if (first) {
+                    prefsRestored = true
+                    sort.value = runCatching { LibrarySort.valueOf(p.sort) }.getOrDefault(LibrarySort.RECENT)
+                    ascending.value = p.ascending
+                    viewMode.value = p.viewMode
+                    density.value = p.gridDensity
+                    // Re-open the folder the user was browsing last time.
+                    val last = p.lastFolderId
+                    if (last != null && folderId.value == null && repo.folderExists(last)) folderId.value = last
+                } else {
+                    // Keep in sync if changed elsewhere (e.g. another screen).
+                    if (p.viewMode != viewMode.value) viewMode.value = p.viewMode
+                    if (p.gridDensity != density.value) density.value = p.gridDensity
+                }
+            }
+        }
+    }
+    private var prefsRestored = false
 
     /** Creates a folder inside the folder being browsed (null = top level). */
     fun createFolder(name: String) = viewModelScope.launch { repo.createFolder(name, folderId.value) }

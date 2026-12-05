@@ -259,22 +259,6 @@ fun EditorScreen(
                         modifier = Modifier.fillMaxSize()
                     )
 
-                    // Laser pointer: separate drawing layer (never saved).
-                    LaserOverlay(
-                        zoom = zoom,
-                        trailFlow = vm.laserTrail,
-                        drawingFlow = vm.laserDrawing,
-                        active = state.tool == Tool.LASER,
-                        style = state.laserStyle,
-                        color = (state.penConfigs[Tool.LASER] ?: com.nanote.app.domain.PenConfig(0xFFFF453A, 6f)).color,
-                        sizeDp = (state.penConfigs[Tool.LASER] ?: com.nanote.app.domain.PenConfig(0xFFFF453A, 6f)).size,
-                        trailDp = state.laserTrailDp,
-                        durationSec = state.laserDurationSec,
-                        fadeMs = state.laserFadeMs,
-                        onClear = vm::laserClear,
-                        modifier = Modifier.fillMaxSize()
-                    )
-
                     // Image appearance panel (single selected image).
                     if (imagePanelOpen) {
                         val img = vm.selectedImage()

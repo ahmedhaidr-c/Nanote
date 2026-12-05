@@ -15,6 +15,19 @@ object ShareUtils {
         }
         context.startActivity(Intent.createChooser(intent, null))
     }
+
+    /** Shares several files at once (PDF export of a multi-selection). */
+    fun shareFiles(context: Context, files: List<File>, mime: String) {
+        if (files.isEmpty()) return
+        if (files.size == 1) return shareFile(context, files[0], mime)
+        val uris = files.map { FileProvider.getUriForFile(context, context.packageName + ".fileprovider", it) }
+        val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+            type = mime
+            putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(intent, null))
+    }
 }
 
 object TimeFormat {

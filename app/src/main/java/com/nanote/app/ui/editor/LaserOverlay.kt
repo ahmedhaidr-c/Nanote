@@ -2,61 +2,43 @@ package com.nanote.app.ui.editor
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.State
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.withTransform
-import androidx.compose.ui.input.pointer.PointerEventType
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import com.nanote.app.domain.InkPoint
 import com.nanote.app.domain.LaserStyle
-import kotlinx.coroutines.flow.StateFlow
 import kotlin.math.hypot
 
 /**
- * Dedicated drawing layer for the laser pointer. It sits on top of the page
- * canvas but is a separate composable, so moving the laser never re-draws the
- * pages underneath. The laser is never part of the note data.
+ * Laser pointer rendering (drawn inside the page canvas — there is deliberately
+ * NO full-screen overlay above the canvas, so the laser can never intercept
+ * pen or finger gestures).
  *
  * Styles:
- *  - DOT: a glowing dot under the pointer (plus a faint dot while a stylus hovers);
- *  - LINE: a short comet tail whose end fades out (tail length in dp);
- *  - DELAY: the complete trail stays for a configurable time after lifting, then fades.
+ *  - DOT: a glowing dot under the pointer, no trail;
+ *  - LINE: a short comet tail (length in dp) whose end fades out;
+ *  - DELAY: the complete trail stays for a configurable time after lifting,
+ *    then fades away.
  */
 @Composable
-fun LaserOverlay(
-    zoom: ZoomState,
-    trailFlow: StateFlow<List<InkPoint>?>,
-    drawingFlow: StateFlow<Boolean>,
-    active: Boolean,
+fun rememberLaserAlpha(
+    drawing: Boolean,
+    trail: List<InkPoint>?,
     style: String,
-    color: Long,
-    sizeDp: Float,
-    trailDp: Int,
     durationSec: Int,
     fadeMs: Int,
-    onClear: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val trail by trailFlow.collectAsState()
-    val drawing by drawingFlow.collectAsState()
+    onClear: () -> Unit
+): State<Float> {
     val alpha = remember { Animatable(1f) }
-    var hover by remember { mutableStateOf<Offset?>(null) }
-
     LaunchedEffect(drawing, trail, style) {
         if (drawing) {
             alpha.snapTo(1f)
@@ -66,62 +48,37 @@ fun LaserOverlay(
             onClear()
         }
     }
+    return alpha.asState()
+}
 
-    // Stylus hover: a faint dot shows where the laser would point (events are
-    // only observed, never consumed, so the canvas below keeps working).
-    Canvas(
-        modifier = modifier
-            .fillMaxSize()
-            .pointerInput(active) {
-                // Track the stylus hover only while the laser tool is selected:
-                // otherwise this layer stays completely idle.
-                if (!active) return@pointerInput
-                awaitPointerEventScope {
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull()
-                        val next = when {
-                            event.type == PointerEventType.Exit -> null
-                            event.type == PointerEventType.Move && change != null && !change.pressed -> change.position
-                            else -> hover
-                        }
-                        if (next != hover) hover = next
-                    }
-                }
-            }
-    ) {
-        if (!active) return@Canvas
-        val col = Color(color)
-        val base = sizeDp.dp.toPx()
-        withTransform({
-            translate(zoom.offset.x, zoom.offset.y)
-            scale(zoom.scale, zoom.scale, pivot = Offset.Zero)
-        }) {
-            val pts = trail.orEmpty()
-            val screenScale = 1f / zoom.scale
-            if (pts.isNotEmpty()) {
-                val head = Offset(pts.last().x, pts.last().y)
-                if (style == LaserStyle.DOT) {
-                    drawDot(head, col, base, screenScale, alpha.value)
-                } else {
-                    val visible = when (style) {
-                        LaserStyle.LINE -> tailByDistance(pts, trailDp.dp.toPx() * screenScale)
-                        else -> pts
-                    }
-                    if (visible.size > 1) drawGlowPath(visible, col, base, screenScale, alpha.value, fadeTail = style == LaserStyle.LINE)
-                    drawDot(head, col, base, screenScale, alpha.value)
-                }
-            }
-            // Hover dot (no pointer down): subtle, no trail.
-            if (!drawing && pts.isEmpty()) {
-                hover?.let { h ->
-                    val c = Offset((h.x - zoom.offset.x) / zoom.scale, (h.y - zoom.offset.y) / zoom.scale)
-                    drawCircle(col.copy(alpha = 0.35f), radius = base * 0.9f * screenScale, center = c)
-                    drawCircle(Color.White.copy(alpha = 0.5f), radius = base * 0.45f * screenScale, center = c)
-                }
-            }
-        }
+/** Draws the laser trail / dot in content coordinates (inside the page transform). */
+fun DrawScope.drawLaserTrail(
+    zoom: ZoomState,
+    trail: List<InkPoint>?,
+    style: String,
+    color: Long,
+    sizeDp: Float,
+    trailDp: Int,
+    alpha: Float
+) {
+    val pts = trail.orEmpty()
+    if (pts.isEmpty()) return
+    val col = Color(color)
+    val base = sizeDp.dp.toPx()
+    val screenScale = 1f / zoom.scale
+    val head = Offset(pts.last().x, pts.last().y)
+    if (style == LaserStyle.DOT) {
+        drawDot(head, col, base, screenScale, alpha)
+        return
     }
+    val visible = when (style) {
+        LaserStyle.LINE -> tailByDistance(pts, trailDp.dp.toPx() * screenScale)
+        else -> pts
+    }
+    if (visible.size > 1) {
+        drawGlowPath(visible, col, base, screenScale, alpha, fadeTail = style == LaserStyle.LINE)
+    }
+    drawDot(head, col, base, screenScale, alpha)
 }
 
 /** Points of the trail that lie within [maxLen] (content units) of the head. */

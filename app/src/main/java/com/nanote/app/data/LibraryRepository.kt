@@ -25,9 +25,14 @@ class LibraryRepository @Inject constructor(
     private val pageDao: PageDao,
     private val noteStore: NoteStore,
     private val pdfOps: PdfOps,
-    private val renderManager: PdfRenderManager
+    private val renderManager: PdfRenderManager,
+    private val settingsRepo: com.nanote.app.data.SettingsRepository
 ) {
     fun observeNotebooks(): Flow<List<NotebookEntity>> = notebookDao.observeAll()
+
+    val libraryPrefs: Flow<com.nanote.app.data.LibraryPrefs> = settingsRepo.libraryPrefs
+    suspend fun setLibraryPrefs(value: com.nanote.app.data.LibraryPrefs) = settingsRepo.setLibraryPrefs(value)
+    suspend fun folderExists(id: String): Boolean = folderDao.byId(id) != null
     fun observeFavorites(): Flow<List<NotebookEntity>> = notebookDao.observeFavorites()
     fun observeDeleted(): Flow<List<NotebookEntity>> = notebookDao.observeDeleted()
     fun observeFolders(): Flow<List<FolderEntity>> = folderDao.observeAll()
@@ -166,6 +171,9 @@ class LibraryRepository @Inject constructor(
 
     suspend fun renameNotebook(id: String, title: String) =
         notebookDao.rename(id, title, System.currentTimeMillis())
+
+    /** Marks the notebook as just opened (drives the "Recent" ordering). */
+    suspend fun touchOpened(id: String) = notebookDao.touchOpened(id, System.currentTimeMillis())
 
     suspend fun setFavorite(id: String, fav: Boolean) =
         notebookDao.setFavorite(id, fav, System.currentTimeMillis())

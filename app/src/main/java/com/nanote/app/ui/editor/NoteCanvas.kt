@@ -212,6 +212,18 @@ fun NoteCanvas(
     val livePlaceRect by live.livePlaceRect.collectAsState()
     val livePlacePage by live.livePlacePage.collectAsState()
     val pendingImageCount = pendingImages.size
+    // Laser pointer (drawn here, never in an overlay that could intercept gestures).
+    val laserTrail by live.laserTrail.collectAsState()
+    val laserDrawing by live.laserDrawing.collectAsState()
+    val laserCfg = state.penConfigs[Tool.LASER] ?: PenConfig(0xFFFF453A, 6f)
+    val laserAlpha = rememberLaserAlpha(
+        drawing = laserDrawing,
+        trail = laserTrail,
+        style = state.laserStyle,
+        durationSec = state.laserDurationSec,
+        fadeMs = state.laserFadeMs,
+        onClear = { cb.value.laserClear() }
+    )
     val liveStrokeState = rememberUpdatedState(liveStroke)
     val textMeasurer = rememberTextMeasurer()
     // pointerInput(Unit) captures values once - keep these updated manually.
@@ -769,6 +781,19 @@ fun NoteCanvas(
                         }
                     }
                 }
+            }
+
+            // laser pointer trail: glow + bright core, constant on-screen width
+            if (state.tool == Tool.LASER) {
+                drawLaserTrail(
+                    zoom = zoom,
+                    trail = laserTrail,
+                    style = state.laserStyle,
+                    color = laserCfg.color,
+                    sizeDp = laserCfg.size,
+                    trailDp = state.laserTrailDp,
+                    alpha = laserAlpha.value
+                )
             }
 
             // live image placement rectangle (tap = default size, drag = fit inside)

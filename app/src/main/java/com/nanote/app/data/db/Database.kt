@@ -50,7 +50,9 @@ data class NotebookEntity(
     val deletedAt: Long = 0L,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
-    val currentPageIndex: Int = 0
+    val currentPageIndex: Int = 0,
+    /** Last time the notebook was opened (0 = never); drives "Recent". */
+    val openedAt: Long = 0L
 )
 
 @Entity(
@@ -128,6 +130,9 @@ interface NotebookDao {
 
     @Query("UPDATE notebooks SET favorite = :favorite, updatedAt = :updatedAt WHERE id = :id")
     suspend fun setFavorite(id: String, favorite: Boolean, updatedAt: Long)
+
+    @Query("UPDATE notebooks SET openedAt = :time WHERE id = :id")
+    suspend fun touchOpened(id: String, time: Long)
 
     @Query("UPDATE notebooks SET title = :title, updatedAt = :updatedAt WHERE id = :id")
     suspend fun rename(id: String, title: String, updatedAt: Long)
@@ -217,9 +222,16 @@ val MIGRATION_3_4 = object : Migration(3, 4) {
     }
 }
 
+/** Adds notebooks.openedAt (recently opened) without touching existing data. */
+val MIGRATION_4_5 = object : Migration(4, 5) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE notebooks ADD COLUMN openedAt INTEGER NOT NULL DEFAULT 0")
+    }
+}
+
 @Database(
     entities = [FolderEntity::class, NotebookEntity::class, PageEntity::class],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {

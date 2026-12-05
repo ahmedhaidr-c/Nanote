@@ -28,7 +28,7 @@ class ThumbnailRenderer @Inject constructor(
     private val noteStore: NoteStore,
     private val pdfRender: PdfRenderManager
 ) {
-    private val cache = object : LruCache<String, Bitmap>(24 * 1024 * 1024) {
+    private val cache = object : LruCache<String, Bitmap>(32 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
 
@@ -36,7 +36,7 @@ class ThumbnailRenderer @Inject constructor(
 
     fun cached(nb: NotebookEntity): Bitmap? = cache.get(key(nb))
 
-    suspend fun thumbnail(nb: NotebookEntity, targetWidthPx: Int = 320): Bitmap? {
+    suspend fun thumbnail(nb: NotebookEntity, targetWidthPx: Int = 480): Bitmap? {
         cache.get(key(nb))?.let { return it }
         return withContext(Dispatchers.IO) {
             runCatching {

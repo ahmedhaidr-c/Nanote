@@ -97,6 +97,24 @@ data class ShapePresetDto(
     val fillOpacity: Float
 )
 
+/** Grid density of the library file gallery. */
+enum class GridDensity { COMPACT, COMFORTABLE, SPACIOUS }
+
+/** Persisted library display preferences (view mode, density, sorting, last folder). */
+@Serializable
+data class LibraryPrefs(
+    /** "GRID" or "LIST". */
+    val viewMode: String = "GRID",
+    val density: String = GridDensity.COMFORTABLE.name,
+    val sort: String = "RECENT",
+    val ascending: Boolean = false,
+    val lastFolderId: String? = null
+) {
+    val gridDensity: GridDensity
+        get() = runCatching { GridDensity.valueOf(density) }.getOrDefault(GridDensity.COMFORTABLE)
+    val isGrid: Boolean get() = viewMode != "LIST"
+}
+
 /** Persisted editor appearance preferences. */
 @Serializable
 data class EditorPrefs(
@@ -120,6 +138,7 @@ class SettingsRepository @Inject constructor(
         val DEFAULT_TEMPLATE = stringPreferencesKey("default_template")
         val TOOL_SETTINGS = stringPreferencesKey("tool_settings_json")
         val EDITOR_PREFS = stringPreferencesKey("editor_prefs_json")
+        val LIBRARY_PREFS = stringPreferencesKey("library_prefs_json")
     }
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -141,6 +160,17 @@ class SettingsRepository @Inject constructor(
         val raw = p[Keys.TOOL_SETTINGS]
         if (raw.isNullOrBlank()) ToolSettings()
         else runCatching { json.decodeFromString<ToolSettings>(raw) }.getOrDefault(ToolSettings())
+    }
+
+    val libraryPrefs: Flow<LibraryPrefs> = context.dataStore.data.map { p ->
+        val raw = p[Keys.LIBRARY_PREFS]
+        if (raw.isNullOrBlank()) LibraryPrefs()
+        else runCatching { json.decodeFromString<LibraryPrefs>(raw) }.getOrDefault(LibraryPrefs())
+    }
+
+    suspend fun setLibraryPrefs(value: LibraryPrefs) {
+        val encoded = json.encodeToString(value)
+        context.dataStore.edit { it[Keys.LIBRARY_PREFS] = encoded }
     }
 
     val editorPrefs: Flow<EditorPrefs> = context.dataStore.data.map { p ->

@@ -7,6 +7,7 @@ import com.nanote.app.data.db.FolderDao
 import com.nanote.app.data.db.MIGRATION_1_2
 import com.nanote.app.data.db.MIGRATION_2_3
 import com.nanote.app.data.db.MIGRATION_3_4
+import com.nanote.app.data.db.MIGRATION_4_5
 import com.nanote.app.data.db.NotebookDao
 import com.nanote.app.data.db.PageDao
 import dagger.Module
@@ -25,7 +26,7 @@ object AppModule {
     fun provideDatabase(@ApplicationContext context: Context): AppDatabase =
         Room.databaseBuilder(context, AppDatabase::class.java, "nanote.db")
             // Real migrations only — never wipe user notebooks on upgrade.
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
             .build()
 
     @Provides

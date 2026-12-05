@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.border
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material3.Button
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -369,7 +371,8 @@ fun NotebookContextSheet(
     onMove: () -> Unit,
     onToggleFavorite: () -> Unit,
     onShare: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onSelect: (() -> Unit)? = null
 ) {
     val sheetState = androidx.compose.material3.rememberModalBottomSheetState(
         skipPartiallyExpanded = true
@@ -394,6 +397,9 @@ fun NotebookContextSheet(
                 modifier = Modifier.padding(vertical = 12.dp)
             )
             SheetAction(Icons.AutoMirrored.Rounded.MenuBook, stringResource(R.string.open), onOpen)
+            if (onSelect != null) {
+                SheetAction(Icons.Rounded.CheckCircle, stringResource(R.string.select_multiple), onSelect)
+            }
             SheetAction(Icons.Rounded.Edit, stringResource(R.string.rename), onRename)
             SheetAction(Icons.Rounded.FileCopy, stringResource(R.string.duplicate), onDuplicate)
             SheetAction(Icons.Rounded.DriveFileMove, stringResource(R.string.move_to_folder), onMove)
@@ -436,4 +442,36 @@ private fun SheetAction(
         Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(22.dp))
         Text(label, style = MaterialTheme.typography.bodyLarge, color = tint)
     }
+}
+
+/** Picks a target folder for a multi-selection (or "no folder"). */
+@Composable
+fun MoveSelectionDialog(
+    folders: List<FolderEntity>,
+    onDismiss: () -> Unit,
+    onPick: (String?) -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.move_to_folder)) },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.verticalScroll(rememberScrollState())
+            ) {
+                androidx.compose.material3.TextButton(onClick = { onPick(null) }, modifier = Modifier.fillMaxWidth()) {
+                    Text(stringResource(R.string.no_folder))
+                }
+                folders.forEach { f ->
+                    androidx.compose.material3.TextButton(onClick = { onPick(f.id) }, modifier = Modifier.fillMaxWidth()) {
+                        Icon(Icons.Rounded.Folder, null, tint = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.width(8.dp))
+                        Text(f.name, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } }
+    )
 }

@@ -320,6 +320,7 @@ class EditorViewModel @Inject constructor(
 
     private suspend fun loadAll() {
         val nb = notebook ?: return
+        runCatching { repo.touchOpened(notebookId) }
         val pages = repo.pages(notebookId)
         val contents = noteStore.loadAll(notebookId, pages.map { it.id })
         _state.update {
