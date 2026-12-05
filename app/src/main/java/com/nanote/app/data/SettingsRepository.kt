@@ -24,12 +24,18 @@ private val Context.dataStore by preferencesDataStore(name = "nanote_settings")
 
 enum class ThemeMode { SYSTEM, LIGHT, DARK }
 
+/** Accent colour of the interface (blue by default). */
+enum class AccentColor { BLUE, TEAL, VIOLET }
+
 data class AppSettings(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val dynamicColors: Boolean = false,
     val stylusOnly: Boolean = true,
     val defaultPenColor: Long = 0xFF2563EB,
-    val defaultPenSize: Float = 2.4f
+    val defaultPenSize: Float = 2.4f,
+    val accent: AccentColor = AccentColor.BLUE,
+    /** Paper template pre-selected when a new note is created. */
+    val defaultTemplate: String = "LINED"
 )
 
 /** Persisted per-tool editor configuration (pen/highlighter/eraser/shapes + presets). */
@@ -110,6 +116,8 @@ class SettingsRepository @Inject constructor(
         val STYLUS_ONLY = booleanPreferencesKey("stylus_only")
         val PEN_COLOR = longPreferencesKey("pen_color")
         val PEN_SIZE = floatPreferencesKey("pen_size")
+        val ACCENT = stringPreferencesKey("accent_color")
+        val DEFAULT_TEMPLATE = stringPreferencesKey("default_template")
         val TOOL_SETTINGS = stringPreferencesKey("tool_settings_json")
         val EDITOR_PREFS = stringPreferencesKey("editor_prefs_json")
     }
@@ -123,7 +131,9 @@ class SettingsRepository @Inject constructor(
             dynamicColors = p[Keys.DYNAMIC] ?: false,
             stylusOnly = p[Keys.STYLUS_ONLY] ?: true,
             defaultPenColor = p[Keys.PEN_COLOR] ?: 0xFF2563EB,
-            defaultPenSize = p[Keys.PEN_SIZE] ?: 2.4f
+            defaultPenSize = p[Keys.PEN_SIZE] ?: 2.4f,
+            accent = p[Keys.ACCENT]?.let { runCatching { AccentColor.valueOf(it) }.getOrNull() } ?: AccentColor.BLUE,
+            defaultTemplate = p[Keys.DEFAULT_TEMPLATE] ?: "LINED"
         )
     }
 
@@ -149,6 +159,14 @@ class SettingsRepository @Inject constructor(
 
     suspend fun setStylusOnly(value: Boolean) {
         context.dataStore.edit { it[Keys.STYLUS_ONLY] = value }
+    }
+
+    suspend fun setAccent(value: AccentColor) {
+        context.dataStore.edit { it[Keys.ACCENT] = value.name }
+    }
+
+    suspend fun setDefaultTemplate(name: String) {
+        context.dataStore.edit { it[Keys.DEFAULT_TEMPLATE] = name }
     }
 
     suspend fun setDefaultPen(color: Long, size: Float) {

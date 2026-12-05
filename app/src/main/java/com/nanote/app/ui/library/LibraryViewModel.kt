@@ -22,8 +22,11 @@ import javax.inject.Inject
 enum class LibraryFilter { ALL, FAVORITES }
 enum class LibrarySort { RECENT, CREATED, TITLE }
 
-/** Bottom navigation destinations of the library. */
-enum class LibraryTab { HOME, FAVORITES, RECENT, BIN }
+/** Navigation destinations of the library (rail on tablets, bottom bar on phones). */
+enum class LibraryTab { HOME, FAVORITES, RECENT, FOLDERS, PDFS, BIN }
+
+/** Kind filter applied to lists / search. */
+enum class LibraryKind { ALL, NOTE, PDF }
 
 data class LibraryUiState(
     val notebooks: List<NotebookEntity> = emptyList(),
@@ -34,6 +37,9 @@ data class LibraryUiState(
     val folderCounts: Map<String, Int> = emptyMap(),
     val query: String = "",
     val filter: LibraryFilter = LibraryFilter.ALL,
+    val kind: LibraryKind = LibraryKind.ALL,
+    /** Last searches of this session (most recent first). */
+    val recentSearches: List<String> = emptyList(),
     val folderId: String? = null,
     val sort: LibrarySort = LibrarySort.RECENT,
     val loading: Boolean = true,
@@ -51,6 +57,8 @@ class LibraryViewModel @Inject constructor(
 
     private val query = MutableStateFlow("")
     private val filter = MutableStateFlow(LibraryFilter.ALL)
+    private val kind = MutableStateFlow(LibraryKind.ALL)
+    private val recentSearches = MutableStateFlow<List<String>>(emptyList())
     private val folderId = MutableStateFlow<String?>(null)
     private val sort = MutableStateFlow(LibrarySort.RECENT)
     private val importing = MutableStateFlow(false)
@@ -60,19 +68,22 @@ class LibraryViewModel @Inject constructor(
         val query: String,
         val filter: LibraryFilter,
         val folderId: String?,
-        val sort: LibrarySort
+        val sort: LibrarySort,
+        val kind: LibraryKind
     )
 
     val state: StateFlow<LibraryUiState> = combine(
         repo.observeNotebooks(),
         repo.observeDeleted(),
         repo.observeFolders(),
-        combine(query, filter, folderId, sort) { q, f, fid, s -> Filters(q, f, fid, s) },
+        combine(query, filter, folderId, sort, kind) { q, f, fid, s, k -> Filters(q, f, fid, s, k) },
         combine(importing, exporting) { i, e -> i to e }
     ) { notebooks, deleted, folders, f, (imp, exp) ->
         var list = notebooks.asSequence()
         if (f.filter == LibraryFilter.FAVORITES) list = list.filter { it.favorite }
         if (f.folderId != null) list = list.filter { it.folderId == f.folderId }
+        if (f.kind == LibraryKind.NOTE) list = list.filter { it.kind == "NOTE" }
+        if (f.kind == LibraryKind.PDF) list = list.filter { it.kind == "PDF" }
         if (f.query.isNotBlank()) {
             list = list.filter { it.title.contains(f.query, ignoreCase = true) }
         }
@@ -91,6 +102,8 @@ class LibraryViewModel @Inject constructor(
                 .mapValues { (_, v) -> v.size },
             query = f.query,
             filter = f.filter,
+            kind = f.kind,
+            recentSearches = recentSearches.value,
             folderId = f.folderId,
             sort = f.sort,
             loading = false,
@@ -99,14 +112,21 @@ class LibraryViewModel @Inject constructor(
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), LibraryUiState())
 
-    fun setQuery(q: String) { query.value = q }
+    fun setQuery(q: String) {
+        query.value = q
+        if (q.isNotBlank()) {
+            recentSearches.value = (listOf(q.trim()) + recentSearches.value.filter { it != q.trim() }).take(6)
+        }
+    }
     fun setFilter(f: LibraryFilter) { filter.value = f }
+    fun setKind(k: LibraryKind) { kind.value = k }
     fun setFolder(id: String?) { folderId.value = id }
     fun setSort(s: LibrarySort) { sort.value = s }
 
     /** Creates a folder inside the folder being browsed (null = top level). */
     fun createFolder(name: String) = viewModelScope.launch { repo.createFolder(name, folderId.value) }
     fun renameFolder(id: String, name: String) = viewModelScope.launch { repo.renameFolder(id, name) }
+    fun setFolderColor(id: String, colorIndex: Int) = viewModelScope.launch { repo.setFolderColor(id, colorIndex) }
     fun deleteFolder(id: String) = viewModelScope.launch { repo.deleteFolder(id) }
 
     /** Creates a notebook; a null folder means "the folder being browsed". */
@@ -114,9 +134,12 @@ class LibraryViewModel @Inject constructor(
         title: String,
         template: PageTemplate,
         folderId: String?,
+        width: Float = 595f,
+        height: Float = 842f,
+        bgColor: Long = -1L,
         onCreated: (String) -> Unit
     ) = viewModelScope.launch {
-        val nb = repo.createNotebook(title, folderId, template, (0..7).random())
+        val nb = repo.createNotebook(title, folderId, template, (0..7).random(), width, height, bgColor)
         onCreated(nb.id)
     }
 

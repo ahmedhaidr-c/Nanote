@@ -5,6 +5,7 @@ import com.nanote.app.data.db.FolderDao
 import com.nanote.app.data.db.FolderEntity
 import com.nanote.app.data.db.NotebookDao
 import com.nanote.app.data.db.NotebookEntity
+import com.nanote.app.util.CoverPalette
 import com.nanote.app.data.db.PageDao
 import com.nanote.app.data.db.PageEntity
 import com.nanote.app.domain.NotebookKind
@@ -54,6 +55,10 @@ class LibraryRepository @Inject constructor(
         folderDao.byId(id)?.let { folderDao.upsert(it.copy(name = name)) }
     }
 
+    suspend fun setFolderColor(id: String, colorIndex: Int) {
+        folderDao.byId(id)?.let { folderDao.upsert(it.copy(colorIndex = ((colorIndex % CoverPalette.SIZE) + CoverPalette.SIZE) % CoverPalette.SIZE)) }
+    }
+
     suspend fun deleteFolder(id: String) {
         val folder = folderDao.byId(id)
         folderDao.notebooksInFolder(id).forEach { notebookDao.moveToFolder(it.id, null) }
@@ -70,7 +75,10 @@ class LibraryRepository @Inject constructor(
         title: String,
         folderId: String?,
         template: PageTemplate,
-        coverIndex: Int
+        coverIndex: Int,
+        width: Float = 595f,
+        height: Float = 842f,
+        bgColor: Long = -1L
     ): NotebookEntity {
         val id = noteStore.newId()
         val notebook = NotebookEntity(
@@ -85,7 +93,10 @@ class LibraryRepository @Inject constructor(
             id = noteStore.newId(),
             notebookId = id,
             pageIndex = 0,
-            template = template.name
+            template = template.name,
+            width = width,
+            height = height,
+            bgColor = bgColor
         )
         notebookDao.upsert(notebook)
         pageDao.upsert(page)

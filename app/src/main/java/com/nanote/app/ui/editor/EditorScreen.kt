@@ -70,20 +70,12 @@ fun EditorScreen(
     vm: EditorViewModel = hiltViewModel()
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
-    val liveStroke by vm.liveStroke.collectAsStateWithLifecycle()
-    val liveLasso by vm.liveLasso.collectAsStateWithLifecycle()
-    val laserTrail by vm.laserTrail.collectAsStateWithLifecycle()
-    val laserDrawing by vm.laserDrawing.collectAsStateWithLifecycle()
     val textSelection by vm.textSelection.collectAsStateWithLifecycle()
     val ocrState by vm.ocrState.collectAsStateWithLifecycle()
     val ocrPrompt by vm.ocrPrompt.collectAsStateWithLifecycle()
     val saveState by vm.saveState.collectAsStateWithLifecycle()
-    val snapGuides by vm.snapGuides.collectAsStateWithLifecycle()
-    val transformAngle by vm.transformAngle.collectAsStateWithLifecycle()
     val handwritingBusy by vm.handwritingBusy.collectAsStateWithLifecycle()
     val pendingImages by vm.pendingImages.collectAsStateWithLifecycle()
-    val livePlaceRect by vm.livePlaceRect.collectAsStateWithLifecycle()
-    val livePlacePage by vm.livePlacePage.collectAsStateWithLifecycle()
 
     val settingsVm: SettingsViewModel = hiltViewModel()
     val settings by settingsVm.settings.collectAsStateWithLifecycle()
@@ -97,6 +89,9 @@ fun EditorScreen(
     var templateOpen by remember { mutableStateOf(false) }
     var searchOpen by remember { mutableStateOf(false) }
     var pagesPopupOpen by remember { mutableStateOf(false) }
+    // Tablets: pages are shown in a dockable sidebar instead of the pop-up.
+    var pagesSidebarOpen by remember { mutableStateOf(false) }
+    val wideScreen = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 840
     var dockCollapsed by remember { mutableStateOf(false) }
     var newTextAt by remember { mutableStateOf<Triple<String, Float, Float>?>(null) }
     var editPair by remember { mutableStateOf<Pair<String, TextDto>?>(null) }
@@ -251,20 +246,15 @@ fun EditorScreen(
             CircularProgressIndicator(Modifier.align(Alignment.Center))
         } else {
             run {
-                // ---- Canvas workspace ----
-                Box(Modifier.fillMaxSize()) {
+                // ---- Canvas workspace (+ optional pages sidebar on tablets) ----
+                Row(Modifier.fillMaxSize()) {
+                Box(Modifier.weight(1f)) {
                     NoteCanvas(
                         state = state,
                         zoom = zoom,
                         stylusOnly = settings.stylusOnly,
-                        liveStroke = liveStroke,
-                        liveLasso = liveLasso,
+                        live = vm.live,
                         textSelectionActive = textSelection != null,
-                        pendingImageCount = pendingImages.size,
-                        livePlaceRect = livePlaceRect,
-                        livePlacePage = livePlacePage,
-                        snapGuides = snapGuides,
-                        transformAngle = transformAngle,
                         callbacks = callbacks,
                         modifier = Modifier.fillMaxSize()
                     )
@@ -272,8 +262,8 @@ fun EditorScreen(
                     // Laser pointer: separate drawing layer (never saved).
                     LaserOverlay(
                         zoom = zoom,
-                        trail = laserTrail,
-                        drawing = laserDrawing,
+                        trailFlow = vm.laserTrail,
+                        drawingFlow = vm.laserDrawing,
                         active = state.tool == Tool.LASER,
                         style = state.laserStyle,
                         color = (state.penConfigs[Tool.LASER] ?: com.nanote.app.domain.PenConfig(0xFFFF453A, 6f)).color,
@@ -420,7 +410,7 @@ fun EditorScreen(
                         onUndo = vm::undo,
                         onRedo = vm::redo,
                         onSearch = { searchOpen = true },
-                        onOpenPages = { pagesPopupOpen = true },
+                        onOpenPages = { if (wideScreen) pagesSidebarOpen = !pagesSidebarOpen else pagesPopupOpen = true },
                         onTemplate = { templateOpen = true },
                         onExportPdf = {
                             vm.exportPdf(exportsDir()) { file ->
@@ -508,6 +498,24 @@ fun EditorScreen(
                                 .padding(16.dp)
                         )
                     }
+                }
+                if (pagesSidebarOpen && state.notebook != null) {
+                    PagesSidebar(
+                        pages = state.pages,
+                        contents = state.contents,
+                        versions = state.versions,
+                        pdfBitmaps = state.bitmaps,
+                        currentPage = state.currentPage,
+                        isPdfKind = state.notebook?.kind == "PDF",
+                        onJumpToPage = ::jumpToPage,
+                        onAddPage = { vm.addPage(it) },
+                        onDeletePage = { if (state.pages.size > 1) vm.deletePage(it) },
+                        onDuplicatePage = { vm.duplicatePage(it) },
+                        onMovePage = { from, to -> vm.movePage(from, to) },
+                        renderPdfPage = { pdfIdx, wPx -> vm.renderPdfThumb(pdfIdx, wPx) },
+                        onDismiss = { pagesSidebarOpen = false }
+                    )
+                }
                 }
             }
         }

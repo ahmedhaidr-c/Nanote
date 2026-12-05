@@ -6,6 +6,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -23,6 +24,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import com.nanote.app.domain.InkPoint
 import com.nanote.app.domain.LaserStyle
+import kotlinx.coroutines.flow.StateFlow
 import kotlin.math.hypot
 
 /**
@@ -38,8 +40,8 @@ import kotlin.math.hypot
 @Composable
 fun LaserOverlay(
     zoom: ZoomState,
-    trail: List<InkPoint>?,
-    drawing: Boolean,
+    trailFlow: StateFlow<List<InkPoint>?>,
+    drawingFlow: StateFlow<Boolean>,
     active: Boolean,
     style: String,
     color: Long,
@@ -50,6 +52,8 @@ fun LaserOverlay(
     onClear: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val trail by trailFlow.collectAsState()
+    val drawing by drawingFlow.collectAsState()
     val alpha = remember { Animatable(1f) }
     var hover by remember { mutableStateOf<Offset?>(null) }
 
@@ -68,16 +72,20 @@ fun LaserOverlay(
     Canvas(
         modifier = modifier
             .fillMaxSize()
-            .pointerInput(Unit) {
+            .pointerInput(active) {
+                // Track the stylus hover only while the laser tool is selected:
+                // otherwise this layer stays completely idle.
+                if (!active) return@pointerInput
                 awaitPointerEventScope {
                     while (true) {
                         val event = awaitPointerEvent()
                         val change = event.changes.firstOrNull()
-                        hover = when {
+                        val next = when {
                             event.type == PointerEventType.Exit -> null
                             event.type == PointerEventType.Move && change != null && !change.pressed -> change.position
                             else -> hover
                         }
+                        if (next != hover) hover = next
                     }
                 }
             }

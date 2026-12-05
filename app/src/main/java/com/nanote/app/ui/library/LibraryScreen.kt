@@ -10,6 +10,13 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -50,6 +57,12 @@ import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Palette
+import com.nanote.app.ui.library.LibraryKind
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.AssistChip
+import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.MoreVert
@@ -116,6 +129,8 @@ import java.util.Date
 private val TabHome = LibraryTab.HOME
 private val TabFavorites = LibraryTab.FAVORITES
 private val TabRecent = LibraryTab.RECENT
+private val TabFolders = LibraryTab.FOLDERS
+private val TabPdfs = LibraryTab.PDFS
 private val TabBin = LibraryTab.BIN
 
 @Composable
@@ -126,9 +141,22 @@ fun LibraryScreen(
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val settingsVm: com.nanote.app.SettingsViewModel = hiltViewModel()
+    val appSettings by settingsVm.settings.collectAsStateWithLifecycle()
+    val systemDark = androidx.compose.foundation.isSystemInDarkTheme()
+    val isDark = when (appSettings.themeMode) {
+        com.nanote.app.data.ThemeMode.LIGHT -> false
+        com.nanote.app.data.ThemeMode.DARK -> true
+        else -> systemDark
+    }
+    val onToggleTheme: () -> Unit = {
+        settingsVm.setThemeMode(if (isDark) com.nanote.app.data.ThemeMode.LIGHT else com.nanote.app.data.ThemeMode.DARK)
+    }
 
     var tab by rememberSaveable { mutableStateOf(LibraryTab.HOME) }
     var gridMode by rememberSaveable { mutableStateOf(true) }
+
+    var folderColorTarget by remember { mutableStateOf<FolderEntity?>(null) }
 
     var newNotebookOpen by remember { mutableStateOf(false) }
     var newFolderOpen by remember { mutableStateOf(false) }
@@ -164,6 +192,7 @@ fun LibraryScreen(
     fun switchTab(newTab: LibraryTab) {
         tab = newTab
         vm.setFilter(if (newTab == LibraryTab.FAVORITES) LibraryFilter.FAVORITES else LibraryFilter.ALL)
+        vm.setQuery("")
         // Only the Home tab browses inside folders.
         if (newTab != LibraryTab.HOME) vm.setFolder(null)
     }
@@ -177,6 +206,10 @@ fun LibraryScreen(
                 state = state,
                 vm = vm,
                 currentFolder = currentFolder,
+                gridMode = gridMode,
+                onGridModeChange = { gridMode = it },
+                onToggleTheme = onToggleTheme,
+                onOpenSettings = onOpenSettings,
                 onOpenFolder = { vm.setFolder(it.id) },
                 onClearFolder = { vm.setFolder(null) },
                 onOpen = { onOpenNotebook(it.id) },
@@ -184,6 +217,7 @@ fun LibraryScreen(
                 onToggleFavorite = { vm.setFavorite(it.id, !it.favorite) },
                 onRenameFolder = { renameFolder = it },
                 onDeleteFolder = { deleteFolder = it },
+                onColorFolder = { folderColorTarget = it },
                 onCreateNotebook = { newNotebookOpen = true },
                 onNewFolder = { newFolderOpen = true }
             )
@@ -195,6 +229,25 @@ fun LibraryScreen(
                 onOpen = { onOpenNotebook(it.id) },
                 onLongPress = { ctxSheetNb = it },
                 onToggleFavorite = { vm.setFavorite(it.id, !it.favorite) }
+            )
+            TabFolders -> FoldersContent(
+                state = state,
+                vm = vm,
+                onOpenFolder = { vm.setFolder(it.id); tab = TabHome },
+                onRenameFolder = { renameFolder = it },
+                onDeleteFolder = { deleteFolder = it },
+                onColorFolder = { folderColorTarget = it },
+                onNewFolder = { newFolderOpen = true }
+            )
+            TabPdfs -> PdfsContent(
+                state = state,
+                vm = vm,
+                gridMode = gridMode,
+                onGridModeChange = { gridMode = it },
+                onOpen = { onOpenNotebook(it.id) },
+                onLongPress = { ctxSheetNb = it },
+                onToggleFavorite = { vm.setFavorite(it.id, !it.favorite) },
+                onImportPdf = { pdfPicker.launch(arrayOf("application/pdf")) }
             )
             TabRecent -> RecentContent(
                 state = state,
@@ -218,10 +271,10 @@ fun LibraryScreen(
                 tonalElevation = 3.dp
             ) {
                 NavItem(Icons.Rounded.Home, stringResource(R.string.nav_home), tab == TabHome) { switchTab(TabHome) }
-                NavItem(Icons.Rounded.Star, stringResource(R.string.nav_favorites), tab == TabFavorites) { switchTab(TabFavorites) }
+                NavItem(Icons.Rounded.Folder, stringResource(R.string.nav_folders), tab == TabFolders) { switchTab(TabFolders) }
                 NavItem(Icons.Rounded.History, stringResource(R.string.nav_recent), tab == TabRecent) { switchTab(TabRecent) }
+                NavItem(Icons.Rounded.Star, stringResource(R.string.nav_favorites), tab == TabFavorites) { switchTab(TabFavorites) }
                 NavItem(Icons.Rounded.DeleteOutline, stringResource(R.string.nav_bin), tab == TabBin) { switchTab(TabBin) }
-                NavItem(Icons.Rounded.Settings, stringResource(R.string.settings), false, onOpenSettings)
             }
         }
 
@@ -232,14 +285,15 @@ fun LibraryScreen(
                 contentColor = MaterialTheme.colorScheme.onSurface
             ) {
                 RailItem(Icons.Rounded.Home, stringResource(R.string.nav_home), tab == TabHome) { switchTab(TabHome) }
-                RailItem(Icons.Rounded.Star, stringResource(R.string.nav_favorites), tab == TabFavorites) { switchTab(TabFavorites) }
                 RailItem(Icons.Rounded.History, stringResource(R.string.nav_recent), tab == TabRecent) { switchTab(TabRecent) }
+                RailItem(Icons.Rounded.Star, stringResource(R.string.nav_favorites), tab == TabFavorites) { switchTab(TabFavorites) }
+                RailItem(Icons.Rounded.Folder, stringResource(R.string.nav_folders), tab == TabFolders) { switchTab(TabFolders) }
+                RailItem(Icons.Rounded.PictureAsPdf, stringResource(R.string.nav_pdfs), tab == TabPdfs) { switchTab(TabPdfs) }
                 RailItem(Icons.Rounded.DeleteOutline, stringResource(R.string.nav_bin), tab == TabBin) { switchTab(TabBin) }
-                RailItem(Icons.Rounded.Settings, stringResource(R.string.settings), false, onOpenSettings)
             }
         }
 
-        val fabVisible = tab == TabHome
+        val fabVisible = tab != TabBin
         if (wide) {
             Row(modifier = Modifier.fillMaxSize()) {
                 navRail()
@@ -319,14 +373,27 @@ fun LibraryScreen(
     // ---- dialogs ----
 
     if (newNotebookOpen) {
-        NewNotebookDialog(
+        CreateNoteSheet(
             folders = state.folders,
+            currentFolderId = state.folderId,
+            defaultTemplate = appSettings.defaultTemplate,
             onDismiss = { newNotebookOpen = false },
-            onCreate = { title, template, folderId ->
+            onCreate = { title, template, folderId, width, height, bgColor ->
                 newNotebookOpen = false
                 // Inside a folder the note is filed there unless another folder was picked.
                 val target = folderId ?: state.folderId
-                vm.createNotebook(title, template, target) { id -> onOpenNotebook(id) }
+                vm.createNotebook(title, template, target, width, height, bgColor) { id -> onOpenNotebook(id) }
+            }
+        )
+    }
+
+    folderColorTarget?.let { folder ->
+        FolderColorDialog(
+            current = folder.colorIndex,
+            onDismiss = { folderColorTarget = null },
+            onPick = {
+                vm.setFolderColor(folder.id, it)
+                folderColorTarget = null
             }
         )
     }
@@ -533,6 +600,11 @@ private fun CreateMenuItem(
  * Brand header docked to the top edge: gradient hero with the app name, the
  * current location (workspace or folder) and a search pill.
  */
+
+/**
+ * Library header: app mark + section title, search, quick theme toggle and
+ * settings. Clean surface (no gradient) with a hairline bottom border.
+ */
 @Composable
 private fun AppHeader(
     title: String,
@@ -543,96 +615,123 @@ private fun AppHeader(
     onSearchToggle: () -> Unit,
     showSearch: Boolean,
     onBackFromFolder: (() -> Unit)?,
+    onToggleTheme: (() -> Unit)? = null,
+    onOpenSettings: (() -> Unit)? = null,
     content: @Composable () -> Unit
 ) {
+    val hairline = MaterialTheme.colorScheme.outlineVariant
     Column(modifier = Modifier.fillMaxSize()) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(
-                    Brush.linearGradient(
-                        listOf(Brand700, Brand500)
-                    )
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface)
+            .windowInsetsPadding(WindowInsets.statusBars)
+            .drawBehind {
+                drawLine(
+                    color = hairline,
+                    start = Offset(0f, size.height),
+                    end = Offset(size.width, size.height),
+                    strokeWidth = 1.dp.toPx()
                 )
-                .statusBarsPadding()
+            }
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 6.dp)
         ) {
-            Column(modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 16.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    if (onBackFromFolder != null) {
-                        IconButton(onClick = onBackFromFolder, modifier = Modifier.size(36.dp)) {
-                            Icon(
-                                Icons.Rounded.Close,
-                                contentDescription = stringResource(R.string.back),
-                                tint = Color.White
-                            )
-                        }
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = title,
-                            style = MaterialTheme.typography.titleLarge,
-                            color = Color.White,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = subtitle,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = Color.White.copy(alpha = 0.85f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    if (showSearch && !searching) {
-                        Surface(
-                            onClick = onSearchToggle,
-                            shape = CircleShape,
-                            color = Color.White.copy(alpha = 0.18f),
-                            modifier = Modifier.size(40.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    Icons.Rounded.Search,
-                                    contentDescription = stringResource(R.string.search_notes),
-                                    tint = Color.White,
-                                    modifier = Modifier.size(21.dp)
-                                )
-                            }
-                        }
-                    }
+            if (onBackFromFolder != null) {
+                IconButton(onClick = onBackFromFolder, modifier = Modifier.size(40.dp)) {
+                    Icon(
+                        Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = stringResource(R.string.back),
+                        tint = MaterialTheme.colorScheme.onSurface
+                    )
                 }
-                if (searching) {
-                    Spacer(Modifier.height(12.dp))
-                    OutlinedTextField(
-                        value = query,
-                        onValueChange = onQueryChange,
-                        placeholder = { Text(stringResource(R.string.search_notes), color = Color.White.copy(alpha = 0.7f)) },
-                        singleLine = true,
-                        leadingIcon = { Icon(Icons.Rounded.Search, null, tint = Color.White) },
-                        trailingIcon = {
-                            IconButton(onClick = { onQueryChange("") }) {
-                                Icon(Icons.Rounded.Close, stringResource(R.string.close), tint = Color.White)
-                            }
-                        },
-                        shape = RoundedCornerShape(14.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White,
-                            cursorColor = Color.White,
-                            focusedBorderColor = Color.White.copy(alpha = 0.8f),
-                            unfocusedBorderColor = Color.White.copy(alpha = 0.5f),
-                            focusedContainerColor = Color.White.copy(alpha = 0.14f),
-                            unfocusedContainerColor = Color.White.copy(alpha = 0.14f)
-                        ),
-                        modifier = Modifier.fillMaxWidth()
+            } else {
+                // App mark
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.primary),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Rounded.MenuBook,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (onBackFromFolder == null) stringResource(R.string.app_name) else title,
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = if (onBackFromFolder == null) subtitle else stringResource(R.string.notes_in_folder),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (showSearch && !searching) {
+                IconButton(onClick = onSearchToggle, modifier = Modifier.size(40.dp)) {
+                    Icon(
+                        Icons.Rounded.Search,
+                        contentDescription = stringResource(R.string.search_notes),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            if (onToggleTheme != null) {
+                IconButton(onClick = onToggleTheme, modifier = Modifier.size(40.dp)) {
+                    Icon(
+                        Icons.Rounded.DarkMode,
+                        contentDescription = stringResource(R.string.toggle_theme),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            if (onOpenSettings != null) {
+                IconButton(onClick = onOpenSettings, modifier = Modifier.size(40.dp)) {
+                    Icon(
+                        Icons.Rounded.Settings,
+                        contentDescription = stringResource(R.string.settings),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
         }
-        content()
+        if (searching) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = onQueryChange,
+                placeholder = { Text(stringResource(R.string.search_notes)) },
+                singleLine = true,
+                leadingIcon = { Icon(Icons.Rounded.Search, null) },
+                trailingIcon = {
+                    IconButton(onClick = { onQueryChange("") }) {
+                        Icon(Icons.Rounded.Close, stringResource(R.string.close))
+                    }
+                },
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+            )
+            Spacer(Modifier.height(8.dp))
+        } else {
+            Spacer(Modifier.height(4.dp))
+        }
+    }
+    content()
     }
 }
 
@@ -645,6 +744,10 @@ private fun HomeContent(
     state: LibraryUiState,
     vm: LibraryViewModel,
     currentFolder: FolderEntity?,
+    gridMode: Boolean,
+    onGridModeChange: (Boolean) -> Unit,
+    onToggleTheme: () -> Unit,
+    onOpenSettings: () -> Unit,
     onOpenFolder: (FolderEntity) -> Unit,
     onClearFolder: () -> Unit,
     onOpen: (NotebookEntity) -> Unit,
@@ -652,15 +755,13 @@ private fun HomeContent(
     onToggleFavorite: (NotebookEntity) -> Unit,
     onRenameFolder: (FolderEntity) -> Unit,
     onDeleteFolder: (FolderEntity) -> Unit,
+    onColorFolder: (FolderEntity) -> Unit,
     onCreateNotebook: () -> Unit,
     onNewFolder: () -> Unit
 ) {
     var searchOpen by remember { mutableStateOf(false) }
     var sortMenuOpen by remember { mutableStateOf(false) }
-    val today = remember { DateFormat.getDateInstance(DateFormat.FULL).format(Date()) }
     val searching = searchOpen && state.query.isNotBlank()
-    // Notewise-like portrait covers: three columns on phones, four on tablets.
-    val gridColumns = 3
 
     AppHeader(
         title = currentFolder?.name ?: stringResource(R.string.app_name),
@@ -677,12 +778,33 @@ private fun HomeContent(
             if (!searchOpen) vm.setQuery("")
         },
         showSearch = true,
-        onBackFromFolder = currentFolder?.let { { onClearFolder(); vm.setQuery("") } }
+        onBackFromFolder = currentFolder?.let { { onClearFolder(); vm.setQuery("") } },
+        onToggleTheme = onToggleTheme,
+        onOpenSettings = onOpenSettings
     ) {
         LazyColumn(
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 120.dp),
             modifier = Modifier.fillMaxSize()
         ) {
+            // ---- Recent searches (empty query) / kind filter ----
+            if (searching) {
+                item(key = "kind-chips") {
+                    KindChips(state.kind, vm::setKind)
+                    Spacer(Modifier.height(10.dp))
+                }
+            } else if (searchOpen && state.query.isBlank()) {
+                item(key = "recent-searches") {
+                    RecentSearches(state.recentSearches) { vm.setQuery(it) }
+                    Spacer(Modifier.height(10.dp))
+                }
+            }
+            if (!searching && currentFolder == null) {
+                item(key = "home-kind-chips") {
+                    KindChips(state.kind, vm::setKind)
+                    Spacer(Modifier.height(10.dp))
+                }
+            }
+
             // ---- Breadcrumb (folder path) ----
             if (currentFolder != null) {
                 item(key = "breadcrumb") {
@@ -732,7 +854,8 @@ private fun HomeContent(
                                 count = state.folderCounts[folder.id] ?: 0,
                                 onClick = { onOpenFolder(folder) },
                                 onRename = { onRenameFolder(folder) },
-                                onDelete = { onDeleteFolder(folder) }
+                                onDelete = { onDeleteFolder(folder) },
+                                onColor = { onColorFolder(folder) }
                             )
                         }
                     }
@@ -754,32 +877,7 @@ private fun HomeContent(
                         if (searching) Icons.Rounded.Search else Icons.AutoMirrored.Rounded.MenuBook
                     )
                     Spacer(Modifier.weight(1f))
-                    Text(
-                        text = today,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Box {
-                        IconButton(onClick = { sortMenuOpen = true }, modifier = Modifier.size(36.dp)) {
-                            Icon(Icons.Rounded.Sort, contentDescription = stringResource(R.string.sort))
-                        }
-                        DropdownMenu(expanded = sortMenuOpen, onDismissRequest = { sortMenuOpen = false }) {
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.sort_recent)) },
-                                onClick = { vm.setSort(LibrarySort.RECENT); sortMenuOpen = false }
-                            )
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.sort_created)) },
-                                onClick = { vm.setSort(LibrarySort.CREATED); sortMenuOpen = false }
-                            )
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.sort_title)) },
-                                onClick = { vm.setSort(LibrarySort.TITLE); sortMenuOpen = false }
-                            )
-                        }
-                    }
+                    ViewControls(gridMode, onGridModeChange, sortMenuOpen, { sortMenuOpen = it }) { vm.setSort(it) }
                 }
                 Spacer(Modifier.height(10.dp))
             }
@@ -811,12 +909,8 @@ private fun HomeContent(
                     )
                 }
                 else -> {
-                    item(key = "notes-grid") {
-                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            state.notebooks.chunked(gridColumns).forEach { row ->
-                                NotesGridRow(row, vm, gridColumns, onOpen, onLongPress, onToggleFavorite)
-                            }
-                        }
+                    item(key = "notes-listing") {
+                        NotebookListing(state.notebooks, vm, gridMode, onOpen, onLongPress, onToggleFavorite)
                     }
                 }
             }
@@ -839,7 +933,8 @@ private fun FolderTile(
     count: Int,
     onClick: () -> Unit,
     onRename: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onColor: (() -> Unit)? = null
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     val c1 = CoverPalette.color1(folder.colorIndex)
@@ -898,6 +993,13 @@ private fun FolderTile(
                 text = { Text(stringResource(R.string.rename)) },
                 onClick = { menuOpen = false; onRename() }
             )
+            if (onColor != null) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.change_color)) },
+                    leadingIcon = { Icon(Icons.Rounded.Palette, null) },
+                    onClick = { menuOpen = false; onColor() }
+                )
+            }
             DropdownMenuItem(
                 text = { Text(stringResource(R.string.delete), color = MaterialTheme.colorScheme.error) },
                 leadingIcon = { Icon(Icons.Rounded.Delete, null, tint = MaterialTheme.colorScheme.error) },
@@ -1082,6 +1184,245 @@ private fun RecentContent(
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Shared listing (grid or rows) used by Home, Recent, Favourites and PDFs
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun NotebookListing(
+    notebooks: List<NotebookEntity>,
+    vm: LibraryViewModel,
+    gridMode: Boolean,
+    onOpen: (NotebookEntity) -> Unit,
+    onLongPress: (NotebookEntity) -> Unit,
+    onToggleFavorite: (NotebookEntity) -> Unit
+) {
+    if (gridMode) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            notebooks.chunked(3).forEach { row ->
+                NotesGridRow(row, vm, 3, onOpen, onLongPress, onToggleFavorite)
+            }
+        }
+    } else {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            notebooks.forEach { nb ->
+                val thumb by produceState<Bitmap?>(
+                    initialValue = vm.thumbs.cached(nb),
+                    key1 = nb.id,
+                    key2 = nb.updatedAt
+                ) { value = vm.thumbs.thumbnail(nb) }
+                NotebookListRow(
+                    notebook = nb,
+                    thumb = thumb,
+                    onClick = { onOpen(nb) },
+                    onLongClick = { onLongPress(nb) },
+                    onToggleFavorite = { onToggleFavorite(nb) }
+                )
+            }
+        }
+    }
+}
+
+/** Grid / list toggle + sort menu, shared by the section headers. */
+@Composable
+private fun ViewControls(
+    gridMode: Boolean,
+    onGridModeChange: (Boolean) -> Unit,
+    sortMenuOpen: Boolean,
+    onSortMenuOpenChange: (Boolean) -> Unit,
+    onSort: (LibrarySort) -> Unit
+) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+        IconButton(onClick = { onGridModeChange(!gridMode) }, modifier = Modifier.size(36.dp)) {
+            Icon(
+                if (gridMode) Icons.Rounded.ViewList else Icons.Rounded.GridView,
+                contentDescription = stringResource(if (gridMode) R.string.list_view else R.string.grid_view)
+            )
+        }
+        Box {
+            IconButton(onClick = { onSortMenuOpenChange(true) }, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Rounded.Sort, contentDescription = stringResource(R.string.sort))
+            }
+            DropdownMenu(expanded = sortMenuOpen, onDismissRequest = { onSortMenuOpenChange(false) }) {
+                DropdownMenuItem(text = { Text(stringResource(R.string.sort_recent)) }, onClick = { onSort(LibrarySort.RECENT); onSortMenuOpenChange(false) })
+                DropdownMenuItem(text = { Text(stringResource(R.string.sort_created)) }, onClick = { onSort(LibrarySort.CREATED); onSortMenuOpenChange(false) })
+                DropdownMenuItem(text = { Text(stringResource(R.string.sort_title)) }, onClick = { onSort(LibrarySort.TITLE); onSortMenuOpenChange(false) })
+            }
+        }
+    }
+}
+
+/** Kind filter chips (All / Notes / PDFs) for the Home section. */
+@Composable
+private fun KindChips(current: LibraryKind, onPick: (LibraryKind) -> Unit) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        listOf(
+            LibraryKind.ALL to R.string.all,
+            LibraryKind.NOTE to R.string.kind_notes,
+            LibraryKind.PDF to R.string.kind_pdfs
+        ).forEach { (k, label) ->
+            FilterChip(
+                selected = current == k,
+                onClick = { onPick(k) },
+                label = { Text(stringResource(label)) },
+                leadingIcon = {
+                    Icon(
+                        when (k) {
+                            LibraryKind.PDF -> Icons.Rounded.PictureAsPdf
+                            LibraryKind.NOTE -> Icons.AutoMirrored.Rounded.MenuBook
+                            else -> Icons.Rounded.Layers
+                        },
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            )
+        }
+    }
+}
+
+/** Recent searches shown when the search field is empty. */
+@Composable
+private fun RecentSearches(searches: List<String>, onPick: (String) -> Unit) {
+    if (searches.isEmpty()) return
+    Column {
+        Text(stringResource(R.string.recent_searches), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+            searches.forEach { q ->
+                AssistChip(onClick = { onPick(q) }, label = { Text(q) }, leadingIcon = { Icon(Icons.Rounded.History, null, Modifier.size(16.dp)) })
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Folders section (every folder, nested ones with their parent name)
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun FoldersContent(
+    state: LibraryUiState,
+    vm: LibraryViewModel,
+    onOpenFolder: (FolderEntity) -> Unit,
+    onRenameFolder: (FolderEntity) -> Unit,
+    onDeleteFolder: (FolderEntity) -> Unit,
+    onColorFolder: (FolderEntity) -> Unit,
+    onNewFolder: () -> Unit
+) {
+    var searchOpen by remember { mutableStateOf(false) }
+    val searching = searchOpen && state.query.isNotBlank()
+    val byId = state.folders.associateBy { it.id }
+    val folders = state.folders
+        .filter { it.name.contains(state.query, ignoreCase = true) || searching.not() }
+        .sortedWith(compareBy({ it.parentId != null }, { it.name.lowercase() }))
+    AppHeader(
+        title = stringResource(R.string.nav_folders),
+        subtitle = stringResource(R.string.folders_count, state.folders.size),
+        query = state.query,
+        onQueryChange = vm::setQuery,
+        searching = searching,
+        onSearchToggle = { searchOpen = !searchOpen; if (!searchOpen) vm.setQuery("") },
+        showSearch = true,
+        onBackFromFolder = null
+    ) {
+        if (folders.isEmpty() && searching) {
+            EmptyState(icon = Icons.Rounded.Search, title = stringResource(R.string.no_results), subtitle = stringResource(R.string.no_results_desc))
+        } else {
+            LazyColumn(
+                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 120.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                item(key = "folders-new") {
+                    TextButton(onClick = onNewFolder) {
+                        Icon(Icons.Rounded.CreateNewFolder, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.new_folder))
+                    }
+                }
+                items(folders.size, key = { folders[it].id }) { i ->
+                    val folder = folders[i]
+                    val parent = folder.parentId?.let { byId[it]?.name }
+                    Column {
+                        FolderTile(
+                            folder = folder,
+                            count = state.folderCounts[folder.id] ?: 0,
+                            onClick = { onOpenFolder(folder) },
+                            onRename = { onRenameFolder(folder) },
+                            onDelete = { onDeleteFolder(folder) },
+                            onColor = { onColorFolder(folder) }
+                        )
+                        if (parent != null) {
+                            Text(
+                                stringResource(R.string.inside_folder, parent),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(start = 4.dp, top = 4.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// PDF documents section
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun PdfsContent(
+    state: LibraryUiState,
+    vm: LibraryViewModel,
+    gridMode: Boolean,
+    onGridModeChange: (Boolean) -> Unit,
+    onOpen: (NotebookEntity) -> Unit,
+    onLongPress: (NotebookEntity) -> Unit,
+    onToggleFavorite: (NotebookEntity) -> Unit,
+    onImportPdf: () -> Unit
+) {
+    var searchOpen by remember { mutableStateOf(false) }
+    val searching = searchOpen && state.query.isNotBlank()
+    val pdfs = state.notebooks.filter { it.kind == "PDF" }
+    AppHeader(
+        title = stringResource(R.string.nav_pdfs),
+        subtitle = stringResource(R.string.files_count, pdfs.size),
+        query = state.query,
+        onQueryChange = vm::setQuery,
+        searching = searching,
+        onSearchToggle = { searchOpen = !searchOpen; if (!searchOpen) vm.setQuery("") },
+        showSearch = true,
+        onBackFromFolder = null
+    ) {
+        LazyColumn(
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 120.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            item(key = "pdf-controls") {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text(stringResource(R.string.nav_pdfs), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    ViewControls(gridMode, onGridModeChange, false, { }, { })
+                }
+            }
+            when {
+                pdfs.isEmpty() -> item(key = "pdf-empty") {
+                    EmptyState(
+                        icon = Icons.Rounded.PictureAsPdf,
+                        title = stringResource(R.string.no_pdfs_yet),
+                        subtitle = stringResource(R.string.no_pdfs_desc),
+                        actionLabel = stringResource(R.string.import_pdf),
+                        onAction = onImportPdf
+                    )
+                }
+                else -> item(key = "pdf-list") { NotebookListing(pdfs, vm, gridMode, onOpen, onLongPress, onToggleFavorite) }
             }
         }
     }

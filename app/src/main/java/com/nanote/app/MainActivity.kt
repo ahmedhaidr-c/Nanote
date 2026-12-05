@@ -20,14 +20,20 @@ import dagger.hilt.android.AndroidEntryPoint
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 @HiltViewModel
 class SettingsViewModel @Inject constructor(
-    settingsRepository: SettingsRepository
+    private val settingsRepository: SettingsRepository
 ) : ViewModel() {
     val settings = settingsRepository.settings
         .stateIn(viewModelScope, SharingStarted.Eagerly, AppSettings())
+
+    /** Quick light / dark switch used by the library header. */
+    fun setThemeMode(mode: com.nanote.app.data.ThemeMode) {
+        viewModelScope.launch { settingsRepository.setThemeMode(mode) }
+    }
 }
 
 @AndroidEntryPoint
@@ -45,7 +51,7 @@ class MainActivity : ComponentActivity() {
                 ThemeMode.LIGHT -> false
                 ThemeMode.DARK -> true
             }
-            NanoteTheme(darkTheme = dark, dynamicColor = settings.dynamicColors) {
+            NanoteTheme(darkTheme = dark, dynamicColor = settings.dynamicColors, accent = settings.accent) {
                 NanoteApp()
             }
         }

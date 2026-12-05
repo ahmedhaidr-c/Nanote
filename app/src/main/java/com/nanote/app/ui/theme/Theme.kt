@@ -87,19 +87,43 @@ val NanoteTypography = Typography(
     labelMedium = TextStyle(fontWeight = FontWeight.Medium, fontSize = 12.sp, lineHeight = 16.sp)
 )
 
+/** Primary / container colours per accent (light and dark variants). */
+private class Accent(val lightPrimary: Color, val lightContainer: Color, val lightOnContainer: Color,
+                     val darkPrimary: Color, val darkContainer: Color, val darkOnContainer: Color) {
+    companion object {
+        val BLUE = Accent(Brand700, Brand100, Color(0xFF1E40AF), Brand600, Color(0xFF1E3A8A), Brand100)
+        val TEAL = Accent(Color(0xFF0F766E), Color(0xCCFBEF), Color(0xFF134E4A), Color(0xFF2DD4BF), Color(0xFF134E4A), Color(0xCCFBEF))
+        val VIOLET = Accent(Color(0xFF6D28D9), Color(0xFFEDE9FE), Color(0xFF4C1D95), Color(0xFFA78BFA), Color(0xFF4C1D95), Color(0xFFEDE9FE))
+    }
+}
+
 @Composable
 fun NanoteTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     dynamicColor: Boolean = false,
+    accent: com.nanote.app.data.AccentColor = com.nanote.app.data.AccentColor.BLUE,
     content: @Composable () -> Unit
 ) {
+    val a = when (accent) {
+        com.nanote.app.data.AccentColor.TEAL -> Accent.TEAL
+        com.nanote.app.data.AccentColor.VIOLET -> Accent.VIOLET
+        else -> Accent.BLUE
+    }
     val colorScheme = when {
         dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
             val context = LocalContext.current
             if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
         }
-        darkTheme -> DarkScheme
-        else -> LightScheme
+        darkTheme -> DarkScheme.copy(
+            primary = a.darkPrimary,
+            primaryContainer = a.darkContainer,
+            onPrimaryContainer = a.darkOnContainer
+        )
+        else -> LightScheme.copy(
+            primary = a.lightPrimary,
+            primaryContainer = a.lightContainer,
+            onPrimaryContainer = a.lightOnContainer
+        )
     }
     MaterialTheme(
         colorScheme = colorScheme,

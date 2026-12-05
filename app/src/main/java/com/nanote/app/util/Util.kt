@@ -23,6 +23,7 @@ object TimeFormat {
 }
 
 object CoverPalette {
+    const val SIZE = 8
     val pairs = listOf(
         0xFF3D7BF0 to 0xFF154FBF, // blue
         0xFF38BDF8 to 0xFF1D4ED8, // sky

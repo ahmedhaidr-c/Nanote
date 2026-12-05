@@ -10,6 +10,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -194,19 +195,23 @@ fun NoteCanvas(
     state: EditorUiState,
     zoom: ZoomState,
     stylusOnly: Boolean,
-    liveStroke: StrokeDto?,
-    liveLasso: List<InkPoint>?,
+    live: EditorLiveFlows,
     textSelectionActive: Boolean = false,
-    pendingImageCount: Int = 0,
-    livePlaceRect: FloatArray? = null,
-    livePlacePage: String? = null,
-    snapGuides: List<SnapGuide> = emptyList(),
-    transformAngle: Float? = null,
     callbacks: NoteCanvasCallbacks,
     modifier: Modifier = Modifier
 ) {
     val st = rememberUpdatedState(state)
     val cb = rememberUpdatedState(callbacks)
+    // Collected here (not in the editor screen): only this canvas re-draws on
+    // every pen / laser move, the rest of the screen stays untouched.
+    val liveStroke by live.liveStroke.collectAsState()
+    val liveLasso by live.liveLasso.collectAsState()
+    val snapGuides by live.snapGuides.collectAsState()
+    val transformAngle by live.transformAngle.collectAsState()
+    val pendingImages by live.pendingImages.collectAsState()
+    val livePlaceRect by live.livePlaceRect.collectAsState()
+    val livePlacePage by live.livePlacePage.collectAsState()
+    val pendingImageCount = pendingImages.size
     val liveStrokeState = rememberUpdatedState(liveStroke)
     val textMeasurer = rememberTextMeasurer()
     // pointerInput(Unit) captures values once - keep these updated manually.

@@ -4,6 +4,18 @@ package com.nanote.app.ui.library
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.layout.fillMaxWidth
+import com.nanote.app.util.CoverPalette
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.border
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material3.Button
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -47,98 +59,170 @@ import com.nanote.app.data.db.FolderEntity
 import com.nanote.app.data.db.NotebookEntity
 import com.nanote.app.domain.PageTemplate
 
-/** Creates a new notebook: name + template + folder. */
+/**
+ * Creates a new note: name, paper template (live previews), paper colour,
+ * paper size and orientation — a full sheet instead of a cramped dialog.
+ */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
-fun NewNotebookDialog(
+fun CreateNoteSheet(
     folders: List<FolderEntity>,
+    currentFolderId: String?,
+    defaultTemplate: String,
     onDismiss: () -> Unit,
-    onCreate: (title: String, template: PageTemplate, folderId: String?) -> Unit
+    onCreate: (title: String, template: PageTemplate, folderId: String?, width: Float, height: Float, bgColor: Long) -> Unit
 ) {
+    data class PaperSize(val label: String, val w: Float, val h: Float)
+    val sizes = listOf(
+        PaperSize("A4", 595f, 842f),
+        PaperSize("A5", 420f, 595f),
+        PaperSize("B5", 498f, 709f),
+        PaperSize("Letter", 612f, 792f)
+    )
     var title by remember { mutableStateOf("") }
-    var template by remember { mutableStateOf(PageTemplate.LINED) }
+    var template by remember {
+        mutableStateOf(runCatching { PageTemplate.valueOf(defaultTemplate) }.getOrDefault(PageTemplate.LINED))
+    }
     var folderId by remember { mutableStateOf<String?>(null) }
+    var size by remember { mutableStateOf(sizes[0]) }
+    var landscape by remember { mutableStateOf(false) }
+    var bgColor by remember { mutableStateOf(-1L) }
+    val sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.new_notebook)) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedTextField(
-                    value = title,
-                    onValueChange = { title = it },
-                    label = { Text(stringResource(R.string.notebook_name)) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Text(
-                    stringResource(R.string.template),
-                    style = MaterialTheme.typography.labelLarge
-                )
-                // Template gallery: a real miniature of every paper template.
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.verticalScroll(rememberScrollState())
-                ) {
-                    com.nanote.app.ui.components.ALL_TEMPLATES.chunked(3).forEach { row ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            row.forEach { tpl ->
-                                com.nanote.app.ui.components.TemplatePreview(
-                                    template = tpl,
-                                    selected = template == tpl,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clickable { template = tpl }
-                                )
-                            }
-                            repeat(3 - row.size) { androidx.compose.foundation.layout.Spacer(Modifier.weight(1f)) }
+    androidx.compose.material3.ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 32.dp)
+        ) {
+            Text(stringResource(R.string.new_notebook), style = MaterialTheme.typography.headlineSmall)
+            OutlinedTextField(
+                value = title,
+                onValueChange = { title = it },
+                label = { Text(stringResource(R.string.notebook_name)) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Text(stringResource(R.string.template), style = MaterialTheme.typography.titleSmall)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                com.nanote.app.ui.components.ALL_TEMPLATES.chunked(3).forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        row.forEach { tpl ->
+                            com.nanote.app.ui.components.TemplatePreview(
+                                template = tpl,
+                                selected = template == tpl,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable { template = tpl }
+                            )
                         }
+                        repeat(3 - row.size) { androidx.compose.foundation.layout.Spacer(Modifier.weight(1f)) }
                     }
                 }
-                if (folders.isNotEmpty()) {
-                    Text(
-                        stringResource(R.string.no_folder),
-                        style = MaterialTheme.typography.labelLarge
-                    )
-                    Column(
-                        modifier = Modifier.verticalScroll(rememberScrollState())
-                    ) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip(
-                                selected = folderId == null,
-                                onClick = { folderId = null },
-                                label = { Text(stringResource(R.string.all)) }
+            }
+
+            Text(stringResource(R.string.paper_color), style = MaterialTheme.typography.titleSmall)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                com.nanote.app.ink.PagePainter.paperColors.forEach { c ->
+                    val selected = bgColor == c || (bgColor < 0L && c == 0xFFFFFFFFL)
+                    Box(
+                        modifier = Modifier
+                            .size(if (selected) 32.dp else 26.dp)
+                            .clip(CircleShape)
+                            .background(Color(c))
+                            .border(
+                                if (selected) 2.dp else 1.dp,
+                                if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                                CircleShape
                             )
-                            folders.take(3).forEach { f ->
-                                FilterChip(
-                                    selected = folderId == f.id,
-                                    onClick = { folderId = f.id },
-                                    label = { Text(f.name) }
-                                )
-                            }
-                        }
-                        if (folders.size > 3) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.padding(top = 8.dp)
-                            ) {
-                                folders.drop(3).take(3).forEach { f ->
-                                    FilterChip(
-                                        selected = folderId == f.id,
-                                        onClick = { folderId = f.id },
-                                        label = { Text(f.name) }
+                            .clickable { bgColor = if (c == 0xFFFFFFFFL) -1L else c }
+                    )
+                }
+            }
+
+            Text(stringResource(R.string.paper_size), style = MaterialTheme.typography.titleSmall)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                sizes.forEach { s ->
+                    FilterChip(selected = size.label == s.label, onClick = { size = s }, label = { Text(s.label) })
+                }
+                androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
+                FilterChip(
+                    selected = landscape,
+                    onClick = { landscape = !landscape },
+                    label = { Text(stringResource(if (landscape) R.string.landscape else R.string.portrait)) }
+                )
+            }
+
+            if (folders.isNotEmpty()) {
+                Text(stringResource(R.string.folder), style = MaterialTheme.typography.titleSmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                    FilterChip(selected = folderId == null, onClick = { folderId = null }, label = { Text(stringResource(R.string.current_folder)) })
+                    folders.forEach { f ->
+                        FilterChip(selected = folderId == f.id, onClick = { folderId = f.id }, label = { Text(f.name) })
+                    }
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                androidx.compose.material3.TextButton(onClick = onDismiss, modifier = Modifier.weight(1f)) {
+                    Text(stringResource(R.string.cancel))
+                }
+                androidx.compose.material3.Button(
+                    onClick = {
+                        val w = if (landscape) size.h else size.w
+                        val h = if (landscape) size.w else size.h
+                        onCreate(title.trim(), template, folderId ?: currentFolderId, w, h, bgColor)
+                    },
+                    modifier = Modifier.weight(2f)
+                ) {
+                    Icon(Icons.Rounded.Add, null)
+                    Spacer(Modifier.width(6.dp))
+                    Text(stringResource(R.string.create_note))
+                }
+            }
+        }
+    }
+}
+
+/** Picks a new colour for a folder. */
+@Composable
+fun FolderColorDialog(
+    current: Int,
+    onDismiss: () -> Unit,
+    onPick: (Int) -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.change_color)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                listOf(0, 1, 2, 3).forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        (row * 4 until row * 4 + 4).forEach { idx ->
+                            val c1 = CoverPalette.color1(idx)
+                            val c2 = CoverPalette.color2(idx)
+                            Box(
+                                modifier = Modifier
+                                    .size(if (current == idx) 40.dp else 34.dp)
+                                    .clip(CircleShape)
+                                    .background(Brush.linearGradient(listOf(Color(c1), Color(c2))))
+                                    .border(
+                                        if (current == idx) 3.dp else 1.dp,
+                                        if (current == idx) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                                        CircleShape
                                     )
-                                }
-                            }
+                                    .clickable { onPick(idx) }
+                            )
                         }
                     }
                 }
             }
         },
-        confirmButton = {
-            TextButton(
-                onClick = { onCreate(title.trim(), template, folderId) }
-            ) { Text(stringResource(R.string.save)) }
-        },
+        confirmButton = {},
         dismissButton = {
             TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
         }

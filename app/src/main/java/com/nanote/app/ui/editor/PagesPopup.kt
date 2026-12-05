@@ -363,7 +363,7 @@ fun PagesPopupDialog(
  * without a full bitmap are rendered on demand at thumbnail resolution.
  */
 @Composable
-private fun PageThumb(
+internal fun PageThumb(
     page: PageEntity,
     content: PageContentDto,
     version: Long,

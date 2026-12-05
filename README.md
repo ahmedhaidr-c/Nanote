@@ -127,6 +127,37 @@ MIT
 
 ---
 
+## v1.6.0 — Notewise-inspired Library Redesign & Smoother Ink/Laser
+
+### Writing & laser performance
+- The live stroke, laser trail, placement rectangle and snap guides are now
+  collected **inside the canvas / laser layer** instead of the editor screen, so
+  a moving pen or laser no longer recomposes the whole editor (toolbar, panels,
+  dialogs). This restores the light, low-latency pen feel and makes the laser
+  pointer respond instantly.
+- The laser's stylus-hover tracker only runs while the laser tool is selected.
+
+### Library (tablet-first redesign)
+- Clean header with the app mark, section title, search, a **quick light/dark
+  toggle** and settings; no heavy gradients.
+- Sections on the tablet rail: **All notes · Recent · Favourites · Folders ·
+  PDF documents · Bin** (phones: Home · Folders · Recent · Favourites · Bin).
+  Folders shows every folder (nested ones with their parent), PDFs lists the
+  imported documents.
+- **Grid / list toggle** in every notes section, kind filter chips
+  (All / Notes / PDFs) and **recent searches**.
+- Folder context menu: open, rename, **change colour**, delete.
+- **Create note sheet**: name, live template gallery, paper colour, paper size
+  (A4 / A5 / B5 / Letter), orientation and target folder.
+- Settings: **accent colour** (blue / teal / violet), **default paper** for new
+  notes and **storage used**.
+
+### Editor
+- On tablets the pages button opens a **dockable pages sidebar** next to the
+  canvas (jump, reorder, duplicate, delete, add) instead of the pop-up.
+
+---
+
 ## v1.5.0 — Nested Folders, Image Editor & Laser Pointer Pro
 
 ### Library

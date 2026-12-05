@@ -111,6 +111,23 @@ data class EditorUiState(
 /** Alignment guide (page-local coordinate) displayed while moving a selection. */
 data class SnapGuide(val vertical: Boolean, val pos: Float)
 
+/**
+ * High-frequency editor flows (live stroke, laser trail, placement…). They are
+ * collected by the leaf composables that draw them — never by the editor
+ * screen — so a moving pen or laser never recomposes the whole screen.
+ */
+class EditorLiveFlows(
+    val liveStroke: StateFlow<StrokeDto?>,
+    val liveLasso: StateFlow<List<InkPoint>?>,
+    val laserTrail: StateFlow<List<InkPoint>?>,
+    val laserDrawing: StateFlow<Boolean>,
+    val snapGuides: StateFlow<List<SnapGuide>>,
+    val transformAngle: StateFlow<Float?>,
+    val pendingImages: StateFlow<List<EditorViewModel.PendingImage>>,
+    val livePlaceRect: StateFlow<FloatArray?>,
+    val livePlacePage: StateFlow<String?>
+)
+
 /** Undoable editor operations. */
 sealed interface UndoOp {
     data class ContentAdded(
@@ -194,6 +211,10 @@ class EditorViewModel @Inject constructor(
     val liveStroke = MutableStateFlow<StrokeDto?>(null)
     /** Live laser pointer trail in content coordinates (null = nothing on screen). */
     val laserTrail = MutableStateFlow<List<InkPoint>?>(null)
+    /** Bundle of the high-frequency flows for the canvas / laser layer. */
+    val live: EditorLiveFlows by lazy {
+        EditorLiveFlows(liveStroke, liveLasso, laserTrail, laserDrawing, snapGuides, transformAngle, pendingImages, livePlaceRect, livePlacePage)
+    }
     /** True while the pointer is down with the laser tool. */
     val laserDrawing = MutableStateFlow(false)
     /** Live lasso polygon while lassoing. */

@@ -9,6 +9,15 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.graphics.Color
+import java.io.File
+import kotlinx.coroutines.withContext
+import androidx.compose.material3.FilterChip
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -58,12 +67,21 @@ import javax.inject.Inject
 
 @HiltViewModel
 class SettingsEditorViewModel @Inject constructor(
-    private val repo: SettingsRepository
+    private val repo: SettingsRepository,
+    @dagger.hilt.android.qualifiers.ApplicationContext private val context: android.content.Context
 ) : ViewModel() {
     val editorPrefs = repo.editorPrefs.stateIn(viewModelScope, SharingStarted.Eagerly, com.nanote.app.data.EditorPrefs())
     fun setTheme(mode: ThemeMode) = viewModelScope.launch { repo.setThemeMode(mode) }
     fun setDynamic(v: Boolean) = viewModelScope.launch { repo.setDynamicColors(v) }
     fun setStylusOnly(v: Boolean) = viewModelScope.launch { repo.setStylusOnly(v) }
+    fun setAccent(a: com.nanote.app.data.AccentColor) = viewModelScope.launch { repo.setAccent(a) }
+    fun setDefaultTemplate(t: com.nanote.app.domain.PageTemplate) = viewModelScope.launch { repo.setDefaultTemplate(t.name) }
+    /** Storage used by the notebooks and imported PDFs (computed off the main thread). */
+    suspend fun storageBytes(): Long = withContext(kotlinx.coroutines.Dispatchers.IO) {
+        listOf(File(context.filesDir, "notes"), File(context.filesDir, "pdf"))
+            .filter { it.exists() }
+            .sumOf { dir -> dir.walkTopDown().filter { it.isFile }.sumOf { it.length() } }
+    }
     fun setAiApp(pkg: String) = viewModelScope.launch { repo.setAiAppPackage(pkg) }
     fun setPenSize(size: Float) = viewModelScope.launch {
         repo.setDefaultPen(0xFF1E63E0, size)
@@ -80,6 +98,7 @@ fun SettingsScreen(
     val settings by sharedSettings.settings.collectAsStateWithLifecycle()
     val editorPrefs by vm.editorPrefs.collectAsStateWithLifecycle()
     val context = androidx.compose.ui.platform.LocalContext.current
+    val storageBytes by androidx.compose.runtime.produceState<Long?>(initialValue = null) { value = vm.storageBytes() }
 
     Scaffold(
         topBar = {
@@ -137,6 +156,70 @@ fun SettingsScreen(
                 enabled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S,
                 onChange = { vm.setDynamic(it) }
             )
+            HorizontalDivider(Modifier.padding(vertical = 8.dp))
+            // Accent colour
+            Text(stringResource(R.string.accent_color), style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(vertical = 6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(bottom = 8.dp)) {
+                listOf(
+                    com.nanote.app.data.AccentColor.BLUE to 0xFF2563EB,
+                    com.nanote.app.data.AccentColor.TEAL to 0xFF0F766E,
+                    com.nanote.app.data.AccentColor.VIOLET to 0xFF6D28D9
+                ).forEach { (accent, argb) ->
+                    val selected = settings.accent == accent
+                    Box(
+                        modifier = Modifier
+                            .size(if (selected) 34.dp else 28.dp)
+                            .clip(CircleShape)
+                            .background(Color(argb))
+                            .border(
+                                if (selected) 2.dp else 1.dp,
+                                if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                                CircleShape
+                            )
+                            .clickable { vm.setAccent(accent) }
+                    )
+                }
+            }
+            HorizontalDivider(Modifier.padding(vertical = 8.dp))
+
+            Text(
+                stringResource(R.string.files),
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(vertical = 12.dp)
+            )
+            Text(stringResource(R.string.default_paper), style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(vertical = 4.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(bottom = 8.dp)
+            ) {
+                com.nanote.app.ui.components.ALL_TEMPLATES.take(6).forEach { tpl ->
+                    FilterChip(
+                        selected = settings.defaultTemplate == tpl.name,
+                        onClick = { vm.setDefaultTemplate(tpl) },
+                        label = { Text(stringResource(com.nanote.app.ui.components.templateNameRes(tpl))) }
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(stringResource(R.string.storage_used), style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    storageBytes?.let { bytes ->
+                        val mb = bytes / (1024.0 * 1024.0)
+                        if (mb >= 1024) "%.1f GB".format(mb / 1024) else "%.1f MB".format(mb)
+                    } ?: "…",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             HorizontalDivider(Modifier.padding(vertical = 8.dp))
 
             Text(
@@ -222,7 +305,10 @@ fun SettingsScreen(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(stringResource(R.string.version), style = MaterialTheme.typography.bodyLarge)
-                Text("1.2.0", style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "",
+                    style = MaterialTheme.typography.bodyLarge
+                )
             }
             Text(
                 "Nanote — handwritten notes & PDF annotation.",
