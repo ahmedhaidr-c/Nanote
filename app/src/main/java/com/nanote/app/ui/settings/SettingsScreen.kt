@@ -36,6 +36,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -76,6 +77,8 @@ class SettingsEditorViewModel @Inject constructor(
     fun setStylusOnly(v: Boolean) = viewModelScope.launch { repo.setStylusOnly(v) }
     fun setAccent(a: com.nanote.app.data.AccentColor) = viewModelScope.launch { repo.setAccent(a) }
     fun setDefaultTemplate(t: com.nanote.app.domain.PageTemplate) = viewModelScope.launch { repo.setDefaultTemplate(t.name) }
+    fun setReduceMotion(v: Boolean) = viewModelScope.launch { repo.setReduceMotion(v) }
+    fun replayIntro() = viewModelScope.launch { repo.setIntroSeen(false) }
     /** Storage used by the notebooks and imported PDFs (computed off the main thread). */
     suspend fun storageBytes(): Long = withContext(kotlinx.coroutines.Dispatchers.IO) {
         listOf(File(context.filesDir, "notes"), File(context.filesDir, "pdf"))
@@ -219,6 +222,29 @@ fun SettingsScreen(
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+            HorizontalDivider(Modifier.padding(vertical = 8.dp))
+            SwitchRow(
+                title = stringResource(R.string.reduce_motion),
+                subtitle = stringResource(R.string.reduce_motion_desc),
+                checked = settings.reduceMotion,
+                onChange = vm::setReduceMotion
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(stringResource(R.string.replay_intro), style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        stringResource(R.string.replay_intro_desc),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                TextButton(onClick = vm::replayIntro) { Text(stringResource(R.string.play)) }
             }
             HorizontalDivider(Modifier.padding(vertical = 8.dp))
 

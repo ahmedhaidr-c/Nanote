@@ -100,6 +100,10 @@ data class NoteCanvasCallbacks(
     val placeBegin: (String, InkPoint) -> Unit = { _, _ -> },
     val placeMove: (InkPoint) -> Unit = {},
     val placeEnd: () -> Unit = {},
+    /** Any pointer went down on the canvas (used to commit the inline text editor). */
+    val onCanvasTouch: () -> Unit = {},
+    /** Text tool dragged a box (page-local left/top/width) to create a text element. */
+    val onTextDrag: (String, Float, Float, Float) -> Unit = { _, _, _, _ -> },
     /** Closed pen loop became a lasso selection ("circle to lasso"). */
     val lassoFromPoints: (String, List<InkPoint>) -> Unit = { _, _ -> },
     /** Selection box transforms (resize handles / rotation handle). */
@@ -161,6 +165,7 @@ private const val MODE_ZOOM = 5
 private const val MODE_LASER = 6
 private const val MODE_HANDLE = 7
 private const val MODE_PLACE = 8
+private const val MODE_TEXTDRAG = 9
 
 /** Handles of the selection box (corners, edge midpoints, rotation). */
 private const val HANDLE_TL = 0
@@ -239,6 +244,8 @@ fun NoteCanvas(
     var liveShapePageId by remember { mutableStateOf<String?>(null) }
     var liveShape by remember { mutableStateOf<QuadRect?>(null) }
     var lassoPageId by remember { mutableStateOf<String?>(null) }
+    var liveTextRect by remember { mutableStateOf<FloatArray?>(null) }
+    var liveTextPage by remember { mutableStateOf<String?>(null) }
 
     val pictureCache = remember { HashMap<String, Pair<Long, Picture>>() }
 
@@ -325,6 +332,8 @@ fun NoteCanvas(
             .pointerInput(Unit) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
+                    zoom.stopFling()
+                    cb.value.onCanvasTouch()
                     val s = st.value
                     lastPointerType = down.type
                     val isStylus = down.type == PointerType.Stylus
@@ -347,6 +356,7 @@ fun NoteCanvas(
                     var mode = MODE_PAN
                     var handleKind = -1
                     var holdDone = false
+                    var textDragStart = Offset.Zero
                     var pageId: String? = null
                     var pageTop = 0f // content-space Y of the active page's top edge
                     val downContent = zoom.screenToContent(down.position)
@@ -410,6 +420,19 @@ fun NoteCanvas(
                                 )
                             }
                         }
+                        canDraw && effectiveTool == Tool.TEXT && (isStylus || isMouse) -> {
+                            // Stylus with the text tool: drag to size the new text box,
+                            // a plain tap creates a default-sized one (see gesture end).
+                            val hit = layoutState.value.pageAt(downContent.x, downContent.y)
+                            if (hit != null) {
+                                mode = MODE_TEXTDRAG
+                                pageId = hit.id
+                                pageTop = layoutState.value.topOf(hit.id) ?: 0f
+                                textDragStart = Offset(downContent.x, downContent.y - pageTop)
+                                liveTextPage = hit.id
+                                liveTextRect = floatArrayOf(textDragStart.x, textDragStart.y, textDragStart.x, textDragStart.y)
+                            }
+                        }
                         pendingImageCount > 0 -> {
                             val hit = layoutState.value.pageAt(downContent.x, downContent.y)
                             if (hit != null) {
@@ -422,8 +445,9 @@ fun NoteCanvas(
                                 )
                             }
                         }
-                        else -> if (effectiveTool == Tool.LASER) {
-                            // Laser pointer works with any pointer type (stylus, finger, mouse).
+                        else -> if (effectiveTool == Tool.LASER && (isStylus || isMouse)) {
+                            // The laser pointer is stylus-driven (pen or mouse); a finger
+                            // keeps panning the canvas, exactly like the other pen tools.
                             mode = MODE_LASER
                             cb.value.laserBegin(
                                 InkPoint(downContent.x, downContent.y, 0f, down.uptimeMillis)
@@ -438,6 +462,8 @@ fun NoteCanvas(
                         if (drawingShape) Offset(downContent.x, downContent.y - pageTop) else Offset.Zero
 
                     var lastPos = down.position
+                    val velocity = androidx.compose.ui.input.pointer.util.VelocityTracker()
+                    if (mode == MODE_PAN || mode == MODE_ZOOM) velocity.addPosition(down.uptimeMillis, down.position)
                     var farMoved = false
                     var activeId = down.id
                     var upTime = down.uptimeMillis
@@ -483,6 +509,12 @@ fun NoteCanvas(
                             MODE_PLACE -> cb.value.placeMove(
                                 InkPoint(contentP.x, contentP.y - pageTop, 0f, active.uptimeMillis)
                             )
+                            MODE_TEXTDRAG -> {
+                                liveTextRect = floatArrayOf(
+                                    min(textDragStart.x, contentP.x), min(textDragStart.y, contentP.y - pageTop),
+                                    max(textDragStart.x, contentP.x), max(textDragStart.y, contentP.y - pageTop)
+                                )
+                            }
                             MODE_HANDLE -> {
                                 val lx = contentP.x
                                 val ly = contentP.y - pageTop
@@ -571,6 +603,17 @@ fun NoteCanvas(
                                 MODE_LASER -> cb.value.laserEnd()
                                 MODE_HANDLE -> cb.value.selectionTransformEnd()
                         MODE_PLACE -> cb.value.placeEnd()
+                        MODE_TEXTDRAG -> {
+                            val r = liveTextRect
+                            liveTextRect = null
+                            if (pageId != null) {
+                                if (farMoved && r != null && (r[2] - r[0]) > 40f) {
+                                    cb.value.onTextDrag(pageId, r[0], r[1], (r[2] - r[0]).coerceAtLeast(80f))
+                                } else {
+                                    cb.value.onTap(pageId, textDragStart.x, textDragStart.y)
+                                }
+                            }
+                        }
                                 MODE_PLACE -> cb.value.placeEnd()
                             }
                             mode = MODE_ZOOM
@@ -587,6 +630,7 @@ fun NoteCanvas(
                                     continue
                                 }
                                 zoom.panBy(c.position - c.previousPosition)
+                                velocity.addPosition(c.uptimeMillis, c.position)
                                 lastPos = c.position
                             } else if (pressed.size >= 2) {
                                 val a = pressed[0]
@@ -609,7 +653,11 @@ fun NoteCanvas(
                         processActive(active)
                     }
 
-                    // gesture finished
+                    // gesture finished: inertia scrolling after a fast pan
+                    if ((mode == MODE_PAN || mode == MODE_ZOOM) && farMoved) {
+                        val v = velocity.calculateVelocity()
+                        zoom.fling(v.x, v.y)
+                    }
                     when (mode) {
                         MODE_DRAW -> {
                             if (drawingShape) {
@@ -793,6 +841,22 @@ fun NoteCanvas(
                     sizeDp = laserCfg.size,
                     trailDp = state.laserTrailDp,
                     alpha = laserAlpha.value
+                )
+            }
+
+            // live text box being sized with the stylus (text tool drag)
+            liveTextRect?.let { r ->
+                val tt = liveTextPage?.let { layout.topOf(it) } ?: 0f
+                drawRect(
+                    color = selectionColor.copy(alpha = 0.08f),
+                    topLeft = Offset(r[0], r[1] + tt),
+                    size = Size(r[2] - r[0], (r[3] - r[1]).coerceAtLeast(18f))
+                )
+                drawRect(
+                    color = selectionColor,
+                    topLeft = Offset(r[0], r[1] + tt),
+                    size = Size(r[2] - r[0], (r[3] - r[1]).coerceAtLeast(18f)),
+                    style = Stroke(width = 1.2f / zoom.scale)
                 )
             }
 

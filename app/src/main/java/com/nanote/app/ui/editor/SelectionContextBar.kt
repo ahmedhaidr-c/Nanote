@@ -154,6 +154,8 @@ fun SelectionContextBar(
                 BarIcon(Icons.Rounded.Crop, stringResource(R.string.crop_image), onCropImage)
                 BarIcon(Icons.Rounded.Tune, stringResource(R.string.image_appearance), onImageAppearance)
                 BarIcon(Icons.Rounded.SwapHoriz, stringResource(R.string.replace_image), onReplaceImage)
+            }
+            if (actions.imageSelected || actions.hasText) {
                 BarIcon(
                     if (actions.imageLocked) Icons.Rounded.LockOpen else Icons.Rounded.Lock,
                     stringResource(if (actions.imageLocked) R.string.unlock else R.string.lock),

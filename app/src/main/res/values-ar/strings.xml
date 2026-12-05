@@ -46,6 +46,11 @@
     <string name="laser_stay_duration">يبقى الأثر لمدة</string>
     <string name="laser_seconds">%1$d ث</string>
     <string name="laser_seconds_short">%1$d ث</string>
+    <string name="reduce_motion">تقليل الحركة</string>
+    <string name="reduce_motion_desc">يوقف حركات الواجهة (المقدمة، حركات البطاقات وشريط الأدوات).</string>
+    <string name="replay_intro">إعادة عرض المقدمة</string>
+    <string name="replay_intro_desc">يعرض مقدمة NA → NaNote مرة أخرى عند التشغيل القادم.</string>
+    <string name="play">إعادة</string>
     <string name="density">الكثافة</string>
     <string name="density_compact">مضغوط</string>
     <string name="density_comfortable">متوازن</string>

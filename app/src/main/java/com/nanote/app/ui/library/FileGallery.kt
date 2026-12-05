@@ -150,6 +150,14 @@ fun NotebookGallery(
                     val isSelected = nb.id in selection
                     val click = { if (selectionMode) onTap(nb) else onOpen(nb) }
                     val long = { if (selectionMode) onTap(nb) else onLongPress(nb) }
+                    val motion = com.nanote.app.ui.theme.LocalMotion.current
+                    val itemModifier = if (motion) {
+                        Modifier.animateItem(
+                            fadeInSpec = androidx.compose.animation.core.tween(com.nanote.app.ui.theme.Motion.Normal),
+                            placementSpec = androidx.compose.animation.core.spring(stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow),
+                            fadeOutSpec = androidx.compose.animation.core.tween(com.nanote.app.ui.theme.Motion.Fast)
+                        )
+                    } else Modifier
                     if (prefs.isGrid) {
                         NotebookGridCard(
                             notebook = nb,
@@ -159,7 +167,8 @@ fun NotebookGallery(
                             onToggleFavorite = { onToggleFavorite(nb) },
                             onMore = { onLongPress(nb) },
                             selected = isSelected,
-                            selectionMode = selectionMode
+                            selectionMode = selectionMode,
+                            modifier = itemModifier
                         )
                     } else {
                         NotebookListRow(
@@ -171,7 +180,7 @@ fun NotebookGallery(
                             onMore = { onLongPress(nb) },
                             selected = isSelected,
                             selectionMode = selectionMode,
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = itemModifier.fillMaxWidth()
                         )
                     }
                 }

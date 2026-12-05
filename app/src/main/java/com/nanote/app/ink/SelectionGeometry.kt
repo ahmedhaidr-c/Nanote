@@ -139,11 +139,17 @@ object SelectionGeometry {
         )
     }
 
+    /**
+     * Uniform scaling (corner handles) scales the font with the box; a
+     * one-axis stretch (edge handles) only changes the width so the glyphs are
+     * never distorted — the text simply re-wraps.
+     */
     fun scaleText(t: TextDto, sx: Float, sy: Float, ax: Float, ay: Float): TextDto {
         val (x, y) = scalePoint(t.x, t.y, sx, sy, ax, ay)
+        val uniform = abs(abs(sx) - abs(sy)) < 0.01f
         return t.copy(
             x = x, y = y,
-            size = (t.size * widthScale(sx, sy)).coerceAtLeast(4f),
+            size = if (uniform) (t.size * abs(sx)).coerceAtLeast(4f) else t.size,
             width = (t.width * abs(sx)).coerceAtLeast(8f)
         )
     }

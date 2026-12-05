@@ -127,6 +127,44 @@ MIT
 
 ---
 
+## v1.8.0 — Advanced Text Tool, Fling Scrolling, Stylus Laser & Motion Design
+
+### Text tool (inline editor)
+- Tap or drag with the text tool to create a text element and edit it **in
+  place** (the editor sits on the page, scaled with the canvas). Tapping an
+  existing text opens it for editing; locked texts are selected instead.
+- Formatting bar: bold, italic, underline, strikethrough, superscript /
+  subscript, font family (Sans / Serif / Monospace), sizes 8–48 pt, colour,
+  per-selection highlight (with remove), alignment, text direction
+  (auto / LTR / RTL), line spacing, bulleted / numbered lists and ready-made
+  styles (Title, Subtitle, Heading 1/2, Body, Caption, Quote, Small note).
+- Arabic, English and mixed text are laid out by the platform bidi engine
+  (correct shaping, punctuation and numbers); the formatting is stored as
+  real text + ranges — never flattened into an image — and exports to PDF.
+- Corner handles scale the font with the box, edge handles only change the
+  width (text re-wraps, letters are never distorted). Lock / unlock, group,
+  copy / cut / paste, z-order and undo/redo work through the lasso as for any
+  other object (one undo step per editing session). Ctrl+B / I / U work with
+  hardware keyboards.
+
+### Canvas
+- **Stylus laser**: the laser pointer now follows the stylus (or mouse) only —
+  a finger keeps panning the pages even when the laser tool is active.
+- **Fling scrolling** (Notewise-style): a fast swipe keeps the pages moving
+  with inertia, so the harder and longer the swipe, the more pages it flips.
+
+### Motion design
+- **NA → NaNote brand intro** on first launch (native animations: NA fades in,
+  "Note" grows out of the mark, retracts, then the tagline and "Made by Ahmed
+  Haidr" appear, ~3 s). Later launches show a short NA splash. Settings →
+  "Replay brand intro".
+- Central motion tokens (`Motion`: Instant / Fast / Normal / Emphasized with
+  shared easings), press feedback on cards, favourite-star pop, animated grid
+  placement, toolbar selection bump, animated pages sidebar — all disabled by
+  the new **Reduce motion** setting and by the system "Remove animations".
+
+---
+
 ## v1.7.0 — Canvas Gesture Fix & Professional File Gallery
 
 ### Fixed

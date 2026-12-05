@@ -12,6 +12,19 @@ import android.graphics.PorterDuff
 import android.graphics.PorterDuffColorFilter
 import android.graphics.RectF
 import android.text.Layout
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.TextDirectionHeuristics
+import android.text.style.BackgroundColorSpan
+import android.text.style.ForegroundColorSpan
+import android.text.style.StrikethroughSpan
+import android.text.style.StyleSpan
+import android.text.style.SubscriptSpan
+import android.text.style.SuperscriptSpan
+import android.text.style.TypefaceSpan
+import android.text.style.UnderlineSpan
+import android.graphics.Typeface
+import com.nanote.app.domain.TextPresets
 import kotlin.math.min
 import android.text.StaticLayout
 import android.text.TextPaint
@@ -643,17 +656,83 @@ object PagePainter {
         canvas.restore()
     }
 
+    /**
+     * Lays out a text element with its formatting: element-level defaults
+     * (bold / italic / underline / strike, font family, colour, highlight),
+     * per-range spans, paragraph alignment, text direction (Arabic + English
+     * mixed text is handled by the Unicode bidi algorithm of the platform) and
+     * line spacing. Everything stays a real, editable text object.
+     */
     fun buildTextLayout(t: TextDto): StaticLayout {
         val tp = p.text
         tp.color = t.color.toInt()
         tp.textSize = t.size
+        tp.typeface = when (t.fontFamily) {
+            TextPresets.FONT_SERIF -> Typeface.SERIF
+            TextPresets.FONT_MONO -> Typeface.MONOSPACE
+            else -> Typeface.SANS_SERIF
+        }
+        tp.isUnderlineText = t.underline
+        tp.isStrikeThruText = t.strike
+        val spanned = buildSpanned(t)
+        val alignment = when (t.align) {
+            TextPresets.ALIGN_CENTER -> Layout.Alignment.ALIGN_CENTER
+            TextPresets.ALIGN_RIGHT -> Layout.Alignment.ALIGN_OPPOSITE
+            else -> Layout.Alignment.ALIGN_NORMAL
+        }
+        val heuristics = when (t.direction) {
+            TextPresets.DIR_LTR -> TextDirectionHeuristics.LTR
+            TextPresets.DIR_RTL -> TextDirectionHeuristics.RTL
+            else -> TextDirectionHeuristics.FIRSTSTRONG_LTR
+        }
         return StaticLayout.Builder.obtain(
-            t.text, 0, t.text.length,
+            spanned, 0, spanned.length,
             tp, t.width.toInt().coerceAtLeast(8)
         )
-            .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-            .setLineSpacing(0f, 1.15f)
+            .setTextDirection(heuristics)
+            .setAlignment(alignment)
+            .setLineSpacing(0f, t.lineSpacing.coerceIn(0.8f, 3f))
             .build()
+    }
+
+    /** Spanned text with the element defaults and the per-range formatting. */
+    fun buildSpanned(t: TextDto): SpannableString {
+        val s = SpannableString(t.text)
+        val n = t.text.length
+        if (n == 0) return s
+        val ex = Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+        if (t.bold) s.setSpan(StyleSpan(Typeface.BOLD), 0, n, ex)
+        if (t.italic) s.setSpan(StyleSpan(Typeface.ITALIC), 0, n, ex)
+        if (t.underline) s.setSpan(UnderlineSpan(), 0, n, ex)
+        if (t.strike) s.setSpan(StrikethroughSpan(), 0, n, ex)
+        if (t.highlight != 0L) s.setSpan(BackgroundColorSpan(t.highlight.toInt()), 0, n, ex)
+        when (t.fontFamily) {
+            TextPresets.FONT_SERIF -> s.setSpan(TypefaceSpan("serif"), 0, n, ex)
+            TextPresets.FONT_MONO -> s.setSpan(TypefaceSpan("monospace"), 0, n, ex)
+        }
+        t.spans.forEach { sp ->
+            val e = sp.end.coerceAtMost(n)
+            val b = sp.start.coerceIn(0, e)
+            if (b >= e) return@forEach
+            sp.bold?.let { s.setSpan(StyleSpan(if (it) Typeface.BOLD else Typeface.NORMAL), b, e, ex) }
+            sp.italic?.let { s.setSpan(StyleSpan(if (it) Typeface.ITALIC else Typeface.NORMAL), b, e, ex) }
+            if (sp.underline == true) s.setSpan(UnderlineSpan(), b, e, ex)
+            if (sp.strike == true) s.setSpan(StrikethroughSpan(), b, e, ex)
+            if (sp.color >= 0) s.setSpan(ForegroundColorSpan(sp.color.toInt()), b, e, ex)
+            if (sp.highlight != 0L) s.setSpan(BackgroundColorSpan(sp.highlight.toInt()), b, e, ex)
+            when (sp.script) {
+                1 -> s.setSpan(SuperscriptSpan(), b, e, ex)
+                -1 -> s.setSpan(SubscriptSpan(), b, e, ex)
+            }
+            sp.font?.let { fam ->
+                when (fam) {
+                    TextPresets.FONT_SERIF -> s.setSpan(TypefaceSpan("serif"), b, e, ex)
+                    TextPresets.FONT_MONO -> s.setSpan(TypefaceSpan("monospace"), b, e, ex)
+                    TextPresets.FONT_SANS -> s.setSpan(TypefaceSpan("sans-serif"), b, e, ex)
+                }
+            }
+        }
+        return s
     }
 
     /** Returns [width, height] of the laid-out text. */

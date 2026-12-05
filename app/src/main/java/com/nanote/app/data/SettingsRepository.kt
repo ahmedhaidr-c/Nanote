@@ -35,7 +35,11 @@ data class AppSettings(
     val defaultPenSize: Float = 2.4f,
     val accent: AccentColor = AccentColor.BLUE,
     /** Paper template pre-selected when a new note is created. */
-    val defaultTemplate: String = "LINED"
+    val defaultTemplate: String = "LINED",
+    /** True once the brand introduction has been played (first launch). */
+    val introSeen: Boolean = false,
+    /** User preference: reduce / disable interface animations. */
+    val reduceMotion: Boolean = false
 )
 
 /** Persisted per-tool editor configuration (pen/highlighter/eraser/shapes + presets). */
@@ -136,6 +140,8 @@ class SettingsRepository @Inject constructor(
         val PEN_SIZE = floatPreferencesKey("pen_size")
         val ACCENT = stringPreferencesKey("accent_color")
         val DEFAULT_TEMPLATE = stringPreferencesKey("default_template")
+        val INTRO_SEEN = booleanPreferencesKey("intro_seen")
+        val REDUCE_MOTION = booleanPreferencesKey("reduce_motion")
         val TOOL_SETTINGS = stringPreferencesKey("tool_settings_json")
         val EDITOR_PREFS = stringPreferencesKey("editor_prefs_json")
         val LIBRARY_PREFS = stringPreferencesKey("library_prefs_json")
@@ -152,7 +158,9 @@ class SettingsRepository @Inject constructor(
             defaultPenColor = p[Keys.PEN_COLOR] ?: 0xFF2563EB,
             defaultPenSize = p[Keys.PEN_SIZE] ?: 2.4f,
             accent = p[Keys.ACCENT]?.let { runCatching { AccentColor.valueOf(it) }.getOrNull() } ?: AccentColor.BLUE,
-            defaultTemplate = p[Keys.DEFAULT_TEMPLATE] ?: "LINED"
+            defaultTemplate = p[Keys.DEFAULT_TEMPLATE] ?: "LINED",
+            introSeen = p[Keys.INTRO_SEEN] ?: false,
+            reduceMotion = p[Keys.REDUCE_MOTION] ?: false
         )
     }
 
@@ -193,6 +201,14 @@ class SettingsRepository @Inject constructor(
 
     suspend fun setAccent(value: AccentColor) {
         context.dataStore.edit { it[Keys.ACCENT] = value.name }
+    }
+
+    suspend fun setIntroSeen(value: Boolean) {
+        context.dataStore.edit { it[Keys.INTRO_SEEN] = value }
+    }
+
+    suspend fun setReduceMotion(value: Boolean) {
+        context.dataStore.edit { it[Keys.REDUCE_MOTION] = value }
     }
 
     suspend fun setDefaultTemplate(name: String) {

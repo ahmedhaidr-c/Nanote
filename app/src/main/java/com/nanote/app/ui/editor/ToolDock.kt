@@ -4,6 +4,11 @@ package com.nanote.app.ui.editor
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -626,7 +631,13 @@ private fun ToolbarToolButton(
 ) {
     val bg by animateColorAsState(
         targetValue = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+        animationSpec = tween(com.nanote.app.ui.theme.Motion.Normal, easing = com.nanote.app.ui.theme.Motion.Standard),
         label = "toolBg"
+    )
+    val bump by animateFloatAsState(
+        targetValue = if (selected && com.nanote.app.ui.theme.LocalMotion.current) 1.06f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        label = "toolBump"
     )
     val tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
     // Double-tap detection without delaying single taps: the first tap acts
@@ -637,6 +648,7 @@ private fun ToolbarToolButton(
         contentAlignment = Alignment.Center,
         modifier = Modifier
             .size(44.dp)
+            .graphicsLayer { scaleX = bump; scaleY = bump }
             .clip(RoundedCornerShape(14.dp))
             .background(bg)
             .combinedClickableCompat(

@@ -4,8 +4,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.exponentialDecay
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.IntSize
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 
 /**
  * Pan/zoom state for the editor canvas.
@@ -48,6 +57,44 @@ class ZoomState {
         clamp()
     }
 
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var flingJob: Job? = null
+
+    /** Stops a running fling (new touch, programmatic scroll, zoom…). */
+    fun stopFling() {
+        flingJob?.cancel()
+        flingJob = null
+    }
+
+    /**
+     * Inertia scrolling (Notewise-style): the pages keep moving after the
+     * finger is lifted and slow down with an exponential decay, so a fast,
+     * long swipe flips several pages while a gentle one barely moves.
+     * Velocities are in screen pixels per second.
+     */
+    fun fling(vx: Float, vy: Float) {
+        stopFling()
+        if (kotlin.math.abs(vx) < 200f && kotlin.math.abs(vy) < 200f) return
+        flingJob = scope.launch {
+            coroutineScope {
+                val ax = Animatable(0f)
+                val ay = Animatable(0f)
+                launch { ax.animateDecay(vx, exponentialDecay(frictionMultiplier = 1.6f)) }
+                launch { ay.animateDecay(vy, exponentialDecay(frictionMultiplier = 1.6f)) }
+                var lastX = 0f
+                var lastY = 0f
+                while (ax.isRunning || ay.isRunning) {
+                    withFrameNanos { }
+                    val dx = ax.value - lastX
+                    val dy = ay.value - lastY
+                    lastX = ax.value
+                    lastY = ay.value
+                    if (dx != 0f || dy != 0f) panBy(Offset(dx, dy))
+                }
+            }
+        }
+    }
+
     fun zoomBy(zoomFactor: Float, centroid: Offset) {
         val minS = fitScale * 0.75f
         val newScale = (scale * zoomFactor).coerceIn(minS, 12f)
@@ -68,6 +115,7 @@ class ZoomState {
 
     /** Fits the content width into the viewport at the current scroll position. */
     fun fitWidth() {
+        stopFling()
         if (viewport == IntSize.Zero || contentW <= 0f) return
         val target = viewport.width / contentW
         val centerY = (viewport.height / 2f - offset.y) / scale
@@ -81,6 +129,7 @@ class ZoomState {
 
     /** Centers content point [content] at screen point [screen]. */
     fun focusOn(content: Offset, screen: Offset, targetScale: Float? = null) {
+        stopFling()
         val newScale = targetScale?.coerceIn(fitScale * 0.75f, 12f) ?: scale
         scale = newScale
         offset = Offset(
@@ -92,6 +141,7 @@ class ZoomState {
 
     /** Brings content-space y to the top of the viewport. */
     fun scrollToContentY(y: Float) {
+        stopFling()
         offset = Offset(offset.x, -y * scale)
         clamp()
     }

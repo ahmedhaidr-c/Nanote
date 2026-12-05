@@ -95,6 +95,45 @@ fun EditorScreen(
     var dockCollapsed by remember { mutableStateOf(false) }
     var newTextAt by remember { mutableStateOf<Triple<String, Float, Float>?>(null) }
     var editPair by remember { mutableStateOf<Pair<String, TextDto>?>(null) }
+    // Inline text editor session (null = closed).
+    var textSession by remember { mutableStateOf<TextEditSession?>(null) }
+
+    /** Opens the inline editor for a (new or existing) text element at (x, y). */
+    fun startTextSession(pageId: String, x: Float, y: Float, width: Float? = null) {
+        val st = vm.state.value
+        val page = st.pages.firstOrNull { it.id == pageId } ?: return
+        val content = st.contents[pageId]
+        // Tap on an existing text element edits it (locked ones are selected instead).
+        val hit = content?.texts?.lastOrNull { t ->
+            val bb = com.nanote.app.ink.SelectionGeometry.textBBox(t)
+            x >= bb[0] && x <= bb[2] && y >= bb[1] && y <= bb[3]
+        }
+        if (hit != null) {
+            if (hit.locked) {
+                vm.clearSelection()
+                com.nanote.app.ui.editor.TextEditSession(pageId, hit, hit, androidx.compose.ui.text.input.TextFieldValue(hit.text))
+                vm.selectLockedText(pageId, hit.id)
+            } else {
+                textSession = TextEditSession(
+                    pageId, hit, hit,
+                    androidx.compose.ui.text.input.TextFieldValue(hit.text, androidx.compose.ui.text.TextRange(hit.text.length))
+                )
+            }
+            return
+        }
+        val w = (width ?: (page.width * 0.55f)).coerceIn(120f, (page.width - x - 16f).coerceAtLeast(120f))
+        val dto = com.nanote.app.domain.TextDto(
+            id = java.util.UUID.randomUUID().toString(),
+            x = x, y = y, text = "", color = 0xFF0F172A, size = 16f, width = w
+        )
+        textSession = TextEditSession(pageId, null, dto, androidx.compose.ui.text.input.TextFieldValue(""))
+    }
+
+    fun commitTextSession() {
+        val s = textSession ?: return
+        textSession = null
+        vm.commitText(s.pageId, s.original, s.current)
+    }
     // Recognized handwriting waiting for the user's confirmation (pageId to text).
     var handwritingResult by remember { mutableStateOf<Pair<String, String>?>(null) }
     var recognizing by remember { mutableStateOf(false) }
@@ -120,18 +159,9 @@ fun EditorScreen(
             lassoEnd = vm::lassoEnd,
             selectionMoveBy = vm::selectionMoveBy,
             endSelectionMove = vm::endSelectionMove,
-            onTap = { pageId, x, y ->
-                val st = vm.state.value
-                val hit = st.contents[pageId]?.texts?.firstOrNull { t ->
-                    val m = PagePainter.measureText(t)
-                    x >= t.x - 4 && x <= t.x + m[0] + 4 && y >= t.y - 4 && y <= t.y + m[1] + 4
-                }
-                if (hit != null) {
-                    editPair = pageId to hit
-                } else {
-                    newTextAt = Triple(pageId, x, y)
-                }
-            },
+            onTap = { pageId, x, y -> startTextSession(pageId, x, y) },
+            onTextDrag = { pageId, x, y, w -> startTextSession(pageId, x, y, w) },
+            onCanvasTouch = { if (textSession != null) commitTextSession() },
             onLassoTap = { p, x, y ->
                 // A tap on a locked image selects it (so it can be unlocked);
                 // any other tap just clears the selection.
@@ -259,6 +289,17 @@ fun EditorScreen(
                         modifier = Modifier.fillMaxSize()
                     )
 
+                    // Inline text editor (positioned on the text element).
+                    textSession?.let { session ->
+                        TextObjectEditor(
+                            session = session,
+                            zoom = zoom,
+                            pageTop = layout.topOf(session.pageId) ?: 0f,
+                            onSession = { textSession = it },
+                            onDone = { commitTextSession() }
+                        )
+                    }
+
                     // Image appearance panel (single selected image).
                     if (imagePanelOpen) {
                         val img = vm.selectedImage()
@@ -341,7 +382,8 @@ fun EditorScreen(
                             imagePanelOpen = true
                         },
                         onReplaceImage = { replacePicker.launch(arrayOf("image/*")) },
-                        onToggleLockImage = vm::toggleLockSelectedImages
+                        onToggleLockImage = vm::toggleLockSelection,
+                        selectionLocked = vm.selectionHasLocked()
                     )
 
                     // Floating page counter at the far right, shown while flipping pages.
@@ -483,7 +525,11 @@ fun EditorScreen(
                         )
                     }
                 }
-                if (pagesSidebarOpen && state.notebook != null) {
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = pagesSidebarOpen && state.notebook != null,
+                    enter = androidx.compose.animation.slideInHorizontally(animationSpec = androidx.compose.animation.core.tween(com.nanote.app.ui.theme.Motion.Emphasized, easing = com.nanote.app.ui.theme.Motion.EmphasizedEasing)) { it } + androidx.compose.animation.fadeIn(),
+                    exit = androidx.compose.animation.slideOutHorizontally(animationSpec = androidx.compose.animation.core.tween(com.nanote.app.ui.theme.Motion.Normal, easing = com.nanote.app.ui.theme.Motion.Accelerate)) { it } + androidx.compose.animation.fadeOut()
+                ) {
                     PagesSidebar(
                         pages = state.pages,
                         contents = state.contents,
@@ -687,7 +733,8 @@ private fun SelectionContextLayer(
     onCropImage: () -> Unit,
     onImageAppearance: () -> Unit,
     onReplaceImage: () -> Unit,
-    onToggleLockImage: () -> Unit
+    onToggleLockImage: () -> Unit,
+    selectionLocked: Boolean
 ) {
     val pid = state.selectedPageId
     val content = pid?.let { state.contents[it] }
@@ -750,7 +797,7 @@ private fun SelectionContextLayer(
                 handwritingBusy = handwritingBusy,
                 askAiAvailable = askAiAvailable,
                 imageSelected = selectedImage != null,
-                imageLocked = selectedImage?.locked == true
+                imageLocked = selectionLocked
             ),
             onCropImage = onCropImage,
             onImageAppearance = onImageAppearance,

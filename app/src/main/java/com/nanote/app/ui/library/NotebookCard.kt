@@ -35,6 +35,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -42,6 +45,8 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
@@ -126,10 +131,28 @@ fun NotebookGridCard(
     selected: Boolean = false,
     selectionMode: Boolean = false
 ) {
+    // Subtle press feedback (disabled when the user reduced motion).
+    val interaction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val motion = com.nanote.app.ui.theme.LocalMotion.current
+    val pressScale by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (pressed && motion) 0.97f else 1f,
+        animationSpec = androidx.compose.animation.core.tween(com.nanote.app.ui.theme.Motion.Fast),
+        label = "cardPress"
+    )
     Card(
         modifier = modifier
             .fillMaxWidth()
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
+            .graphicsLayer {
+                scaleX = pressScale
+                scaleY = pressScale
+            }
+            .combinedClickable(
+                interactionSource = interaction,
+                indication = androidx.compose.foundation.LocalIndication.current,
+                onClick = onClick,
+                onLongClick = onLongClick
+            ),
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(
             containerColor = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface
@@ -214,6 +237,12 @@ fun NotebookGridCard(
                     }
                 } else {
                     if (notebook.favorite) {
+                        // Small pop when the star appears.
+                        val pop = remember { androidx.compose.animation.core.Animatable(1.35f) }
+                        val motionOn = com.nanote.app.ui.theme.LocalMotion.current
+                        LaunchedEffect(notebook.favorite) {
+                            if (motionOn) pop.animateTo(1f, androidx.compose.animation.core.tween(com.nanote.app.ui.theme.Motion.Normal)) else pop.snapTo(1f)
+                        }
                         Icon(
                             Icons.Rounded.Star,
                             contentDescription = stringResource(R.string.favorites),
@@ -222,6 +251,7 @@ fun NotebookGridCard(
                                 .align(Alignment.TopEnd)
                                 .padding(8.dp)
                                 .size(16.dp)
+                                .graphicsLayer { scaleX = pop.value; scaleY = pop.value }
                         )
                     }
                     IconButton(

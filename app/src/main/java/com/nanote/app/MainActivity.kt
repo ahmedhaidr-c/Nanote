@@ -1,6 +1,11 @@
 package com.nanote.app
 
 import android.os.Bundle
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.Box
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -34,6 +39,10 @@ class SettingsViewModel @Inject constructor(
     fun setThemeMode(mode: com.nanote.app.data.ThemeMode) {
         viewModelScope.launch { settingsRepository.setThemeMode(mode) }
     }
+
+    fun setIntroSeen(value: Boolean) {
+        viewModelScope.launch { settingsRepository.setIntroSeen(value) }
+    }
 }
 
 @AndroidEntryPoint
@@ -52,7 +61,23 @@ class MainActivity : ComponentActivity() {
                 ThemeMode.DARK -> true
             }
             NanoteTheme(darkTheme = dark, dynamicColor = settings.dynamicColors, accent = settings.accent) {
-                NanoteApp()
+                // First launch: the full NA → NaNote introduction. Later launches: a
+                // short NA splash so the app still opens quickly.
+                val motion = com.nanote.app.ui.theme.rememberMotionEnabled(settings.reduceMotion)
+                var splashDone by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+                androidx.compose.runtime.CompositionLocalProvider(com.nanote.app.ui.theme.LocalMotion provides motion) {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        NanoteApp()
+                        if (!settings.introSeen) {
+                            com.nanote.app.ui.theme.BrandIntro(dark = dark, animate = motion, onFinished = {
+                                splashDone = true
+                                vm.setIntroSeen(true)
+                            })
+                        } else if (!splashDone) {
+                            com.nanote.app.ui.theme.BrandSplash(dark = dark, animate = motion, onFinished = { splashDone = true })
+                        }
+                    }
+                }
             }
         }
     }

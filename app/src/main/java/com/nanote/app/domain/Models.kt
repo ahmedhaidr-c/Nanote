@@ -196,6 +196,56 @@ data class StrokeDto(
         }
 }
 
+/**
+ * Formatting applied to a range of characters inside a text element
+ * ([start] inclusive, [end] exclusive). Null / -1 / 0 values mean "inherit the
+ * element default".
+ */
+@Serializable
+data class TextStyleSpan(
+    val start: Int,
+    val end: Int,
+    val bold: Boolean? = null,
+    val italic: Boolean? = null,
+    val underline: Boolean? = null,
+    val strike: Boolean? = null,
+    /** ARGB colour, -1 = inherit. */
+    val color: Long = -1L,
+    /** ARGB highlight colour, 0 = none. */
+    val highlight: Long = 0L,
+    /** 0 = normal, 1 = superscript, -1 = subscript. */
+    val script: Int = 0,
+    /** SANS / SERIF / MONO, null = inherit. */
+    val font: String? = null
+)
+
+/** Text style presets (built-in) applied to a whole text element. */
+object TextPresets {
+    const val FONT_SANS = "SANS"
+    const val FONT_SERIF = "SERIF"
+    const val FONT_MONO = "MONO"
+    const val ALIGN_LEFT = "LEFT"
+    const val ALIGN_CENTER = "CENTER"
+    const val ALIGN_RIGHT = "RIGHT"
+    const val DIR_AUTO = "AUTO"
+    const val DIR_LTR = "LTR"
+    const val DIR_RTL = "RTL"
+
+    /** Ready-made styles: name to (size, bold, italic, color, align). */
+    val BUILT_IN: List<Triple<String, Float, Triple<Boolean, Boolean, Long>>> = listOf(
+        Triple("Title", 32f, Triple(true, false, 0xFF0F172A)),
+        Triple("Subtitle", 22f, Triple(false, false, 0xFF1E293B)),
+        Triple("Heading 1", 26f, Triple(true, false, 0xFF1D4ED8)),
+        Triple("Heading 2", 20f, Triple(true, false, 0xFF2563EB)),
+        Triple("Body", 16f, Triple(false, false, 0xFF0F172A)),
+        Triple("Caption", 12f, Triple(false, true, 0xFF64748B)),
+        Triple("Quote", 16f, Triple(false, true, 0xFF475569)),
+        Triple("Small note", 10f, Triple(false, false, 0xFF64748B))
+    )
+
+    val SIZES = listOf(8f, 10f, 12f, 14f, 16f, 18f, 20f, 24f, 28f, 32f, 36f, 48f)
+}
+
 @Serializable
 data class TextDto(
     val id: String,
@@ -208,7 +258,26 @@ data class TextDto(
     /** Clockwise rotation in degrees around the box centre. */
     val rotation: Float = 0f,
     /** User group created with the lasso "Group" action ("" = not grouped). */
-    val bundle: String = ""
+    val bundle: String = "",
+    // ---- element-level defaults (rich ranges live in [spans]) ----
+    val bold: Boolean = false,
+    val italic: Boolean = false,
+    val underline: Boolean = false,
+    val strike: Boolean = false,
+    /** SANS | SERIF | MONO. */
+    val fontFamily: String = TextPresets.FONT_SANS,
+    /** LEFT | CENTER | RIGHT. */
+    val align: String = TextPresets.ALIGN_LEFT,
+    /** AUTO | LTR | RTL. */
+    val direction: String = TextPresets.DIR_AUTO,
+    /** Line height multiplier (1 = single). */
+    val lineSpacing: Float = 1.15f,
+    /** Highlight colour of the whole element (0 = none). */
+    val highlight: Long = 0L,
+    /** Per-range formatting. */
+    val spans: List<TextStyleSpan> = emptyList(),
+    /** Locked texts are skipped by the lasso so they cannot be moved by accident. */
+    val locked: Boolean = false
 )
 
 /** Normalized (0..1) crop rectangle of an image. */

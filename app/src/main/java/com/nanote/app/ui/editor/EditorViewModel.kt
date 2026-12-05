@@ -901,7 +901,7 @@ class EditorViewModel @Inject constructor(
             if (inside) hits += s.id
         }
         content.texts.forEach { t ->
-            if (!settings.accepts(LassoSettings.KIND_TEXT)) return@forEach
+            if (!settings.accepts(LassoSettings.KIND_TEXT) || t.locked) return@forEach
             if (elementInPolygon(SelectionGeometry.textBBox(t), poly, settings.fullOnly)) hits += t.id
         }
         content.images.forEach { img ->
@@ -1842,6 +1842,62 @@ class EditorViewModel @Inject constructor(
         commit(UndoOp.TextEdited(pageId, old, new))
     }
 
+    /**
+     * Commits an inline text-editing session as one undo step: a new element
+     * ([original] == null) or an edited one. Empty text removes the element.
+     */
+    fun commitText(pageId: String, original: TextDto?, edited: TextDto) {
+        val text = edited.text
+        if (original == null) {
+            if (text.isBlank()) return
+            commit(UndoOp.ContentAdded(pageId, texts = listOf(edited)))
+            _state.update { it.copy(selection = setOf(edited.id), selectedPageId = pageId) }
+        } else if (text != original.text || edited != original) {
+            if (text.isBlank()) {
+                commit(UndoOp.ContentRemoved(pageId, texts = listOf(original)))
+            } else {
+                commit(UndoOp.TextEdited(pageId, original, edited))
+            }
+        }
+    }
+
+    /** Live update of the selected texts (formatting from the context bar); one undo step per session. */
+    fun updateSelectedTexts(transform: (TextDto) -> TextDto) {
+        val s = _state.value
+        val pageId = s.selectedPageId ?: return
+        _state.update { st ->
+            val content = st.contents[pageId] ?: return@update st
+            st.copy(
+                contents = st.contents + (pageId to content.copy(
+                    texts = content.texts.map { if (it.id in st.selection) transform(it) else it }
+                )),
+                versions = st.versions + (pageId to (st.versions[pageId] ?: 0L) + 1L)
+            )
+        }
+        markDirty(pageId)
+    }
+
+    /** Locks / unlocks every selected text or image (locked items are skipped by the lasso). */
+    fun toggleLockSelection() {
+        val s = _state.value
+        val pageId = s.selectedPageId ?: return
+        val orig = s.contents[pageId] ?: return
+        val sel = s.selection
+        val anyUnlocked = orig.images.any { it.id in sel && !it.locked } || orig.texts.any { it.id in sel && !it.locked }
+        val next = orig.copy(
+            images = orig.images.map { if (it.id in sel) it.copy(locked = anyUnlocked) else it },
+            texts = orig.texts.map { if (it.id in sel) it.copy(locked = anyUnlocked) else it }
+        )
+        commit(UndoOp.ContentReplaced(pageId, orig, next))
+    }
+
+    fun selectionHasLocked(): Boolean {
+        val s = _state.value
+        val pageId = s.selectedPageId ?: return false
+        val content = s.contents[pageId] ?: return false
+        return content.images.any { it.id in s.selection && it.locked } || content.texts.any { it.id in s.selection && it.locked }
+    }
+
     fun addImage(uri: Uri) {
         viewModelScope.launch {
             val s = _state.value
@@ -1986,22 +2042,28 @@ class EditorViewModel @Inject constructor(
     }
 
     /** True when the selection contains a locked image (move/resize disabled). */
-    fun selectionHasLockedImage(): Boolean {
-        val s = _state.value
-        val pageId = s.selectedPageId ?: return false
-        val content = s.contents[pageId] ?: return false
-        return content.images.any { it.id in s.selection && it.locked }
+    fun selectionHasLockedImage(): Boolean = selectionHasLocked()
+
+    /** Selects a locked text element (so the context bar can unlock it). */
+    fun selectLockedText(pageId: String, id: String) {
+        _state.update { it.copy(selection = setOf(id), selectedPageId = pageId) }
     }
 
     /** Lasso tap on a locked image selects it so it can be unlocked. */
     fun tapSelectLocked(pageId: String, x: Float, y: Float): Boolean {
         val content = _state.value.contents[pageId] ?: return false
-        val hit = content.images.lastOrNull { img ->
-            img.locked && SelectionGeometry.imageBBox(img).let {
+        val img = content.images.lastOrNull { im ->
+            im.locked && SelectionGeometry.imageBBox(im).let {
                 x >= it[0] && x <= it[2] && y >= it[1] && y <= it[3]
             }
-        } ?: return false
-        _state.update { it.copy(selection = setOf(hit.id), selectedPageId = pageId) }
+        }
+        val txt = if (img == null) content.texts.lastOrNull { t ->
+            t.locked && SelectionGeometry.textBBox(t).let {
+                x >= it[0] && x <= it[2] && y >= it[1] && y <= it[3]
+            }
+        } else null
+        val hitId = img?.id ?: txt?.id ?: return false
+        _state.update { it.copy(selection = setOf(hitId), selectedPageId = pageId) }
         return true
     }
 
