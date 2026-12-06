@@ -125,8 +125,83 @@ data class EditorPrefs(
     /** Show the main floating toolbar at the top of the screen instead of the bottom. */
     val toolbarAtTop: Boolean = false,
     /** Package name of the AI assistant used by the "Ask AI" action ("" = none). */
-    val aiAppPackage: String = ""
+    val aiAppPackage: String = "",
+    /** Page layout: VERTICAL (continuous column) or PAGED (pages side by side, swipe to flip). */
+    val pageMode: String = "VERTICAL",
+    /** Style of programmatic page transitions: INSTANT | SLIDE | FADE | FLIP. */
+    val transition: String = "SLIDE",
+    /** Duration of the page transition (ms). */
+    val transitionMs: Int = 240,
+    /** Show the quick page navigation bar. */
+    val quickNav: Boolean = true,
+    /** Inertia scrolling after a fast swipe. */
+    val flingEnabled: Boolean = true
 )
+
+/** Available actions a stylus button can trigger. */
+object StylusAction {
+    const val NONE = "NONE"
+    const val TOGGLE_ERASER = "TOGGLE_ERASER"
+    const val TOGGLE_PEN = "TOGGLE_PEN"
+    const val PREVIOUS_TOOL = "PREVIOUS_TOOL"
+    const val LASER = "LASER"
+    const val LASSO = "LASSO"
+    const val UNDO = "UNDO"
+    const val REDO = "REDO"
+    const val NEXT_PAGE = "NEXT_PAGE"
+    const val PREVIOUS_PAGE = "PREVIOUS_PAGE"
+
+    val ALL = listOf(NONE, TOGGLE_ERASER, TOGGLE_PEN, PREVIOUS_TOOL, LASER, LASSO, UNDO, REDO, NEXT_PAGE, PREVIOUS_PAGE)
+}
+
+/** Pressure response curves for the stylus. */
+object PressureCurve { const val SOFT = "SOFT"; const val BALANCED = "BALANCED"; const val FIRM = "FIRM"; const val LINEAR = "LINEAR" }
+
+/** What a single finger does on the canvas. */
+object FingerAction { const val DRAW = "DRAW"; const val SCROLL = "SCROLL"; const val IGNORE = "IGNORE" }
+
+/** Palm-rejection strategies (what happens while the stylus is in range / in use). */
+object PalmRejection { const val OFF = "OFF"; const val BALANCED = "BALANCED"; const val STRICT = "STRICT" }
+
+/** Stylus & input preferences (buttons, pressure, finger behaviour, profiles). */
+@Serializable
+data class StylusSettings(
+    /** Primary barrel button: single press. */
+    val primaryAction: String = StylusAction.TOGGLE_ERASER,
+    /** Primary barrel button: double press. */
+    val doublePressAction: String = StylusAction.PREVIOUS_TOOL,
+    /** Secondary barrel button: single press. */
+    val secondaryAction: String = StylusAction.LASER,
+    val pressureCurve: String = PressureCurve.BALANCED,
+    /** Pressure strength multiplier (0.25..2). */
+    val pressureStrength: Float = 1f,
+    val fingerAction: String = FingerAction.SCROLL,
+    val palmRejection: String = PalmRejection.STRICT,
+    /** Active built-in profile (WRITING / DRAWING / STUDY / PRESENTATION / CUSTOM). */
+    val profile: String = "WRITING"
+) {
+    companion object {
+        /** Built-in profiles: name to settings. */
+        val PROFILES: List<Pair<String, StylusSettings>> = listOf(
+            "WRITING" to StylusSettings(profile = "WRITING"),
+            "DRAWING" to StylusSettings(
+                primaryAction = StylusAction.LASSO, doublePressAction = StylusAction.NONE,
+                secondaryAction = StylusAction.UNDO, pressureCurve = PressureCurve.SOFT,
+                fingerAction = FingerAction.SCROLL, palmRejection = PalmRejection.STRICT, profile = "DRAWING"
+            ),
+            "STUDY" to StylusSettings(
+                primaryAction = StylusAction.TOGGLE_ERASER, doublePressAction = StylusAction.TOGGLE_PEN,
+                secondaryAction = StylusAction.PREVIOUS_PAGE, pressureCurve = PressureCurve.FIRM,
+                profile = "STUDY"
+            ),
+            "PRESENTATION" to StylusSettings(
+                primaryAction = StylusAction.LASER, doublePressAction = StylusAction.NEXT_PAGE,
+                secondaryAction = StylusAction.PREVIOUS_PAGE, pressureCurve = PressureCurve.LINEAR,
+                fingerAction = FingerAction.IGNORE, profile = "PRESENTATION"
+            )
+        )
+    }
+}
 
 @Singleton
 class SettingsRepository @Inject constructor(
@@ -144,6 +219,7 @@ class SettingsRepository @Inject constructor(
         val REDUCE_MOTION = booleanPreferencesKey("reduce_motion")
         val TOOL_SETTINGS = stringPreferencesKey("tool_settings_json")
         val EDITOR_PREFS = stringPreferencesKey("editor_prefs_json")
+        val STYLUS_SETTINGS = stringPreferencesKey("stylus_settings_json")
         val LIBRARY_PREFS = stringPreferencesKey("library_prefs_json")
     }
 
@@ -179,6 +255,17 @@ class SettingsRepository @Inject constructor(
     suspend fun setLibraryPrefs(value: LibraryPrefs) {
         val encoded = json.encodeToString(value)
         context.dataStore.edit { it[Keys.LIBRARY_PREFS] = encoded }
+    }
+
+    val stylusSettings: Flow<StylusSettings> = context.dataStore.data.map { p ->
+        val raw = p[Keys.STYLUS_SETTINGS]
+        if (raw.isNullOrBlank()) StylusSettings()
+        else runCatching { json.decodeFromString<StylusSettings>(raw) }.getOrDefault(StylusSettings())
+    }
+
+    suspend fun setStylusSettings(value: StylusSettings) {
+        val encoded = json.encodeToString(value)
+        context.dataStore.edit { it[Keys.STYLUS_SETTINGS] = encoded }
     }
 
     val editorPrefs: Flow<EditorPrefs> = context.dataStore.data.map { p ->
@@ -260,6 +347,11 @@ class SettingsRepository @Inject constructor(
             else runCatching { json.decodeFromString<EditorPrefs>(raw) }.getOrDefault(EditorPrefs())
             p[Keys.EDITOR_PREFS] = json.encodeToString(cur.copy(toolbarAtTop = value))
         }
+    }
+
+    suspend fun setEditorPrefsValue(value: EditorPrefs) {
+        val encoded = json.encodeToString(value)
+        context.dataStore.edit { it[Keys.EDITOR_PREFS] = encoded }
     }
 
     suspend fun setAiAppPackage(pkg: String) {

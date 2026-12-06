@@ -117,7 +117,14 @@ fun BrandIntro(
                         .width(with(density) { (notePx * noteWidth.value).toDp() })
                         .clipToBounds()
                 ) {
-                    Text(text = "Note", color = fg, style = logoStyle)
+                    // Laid out at the full word width so it never re-wraps while the
+                    // clipping box animates; the box crops it instead.
+                    Text(
+                        text = "Note",
+                        color = fg,
+                        style = logoStyle,
+                        modifier = Modifier.width(with(density) { notePx.toDp() })
+                    )
                 }
             }
             Spacer(Modifier.height(28.dp))

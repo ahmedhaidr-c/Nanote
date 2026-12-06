@@ -223,6 +223,7 @@ fun FloatingToolbar(
     onLaserTrailChange: (Int) -> Unit = {},
     onLaserFadeChange: (Int) -> Unit = {},
     onLassoSettingsChange: (LassoSettings) -> Unit = {},
+    onFingerModeChange: (String) -> Unit = {},
     onHighlighterStraight: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -490,6 +491,39 @@ fun FloatingToolbar(
                         onClick = { moreOpen = true }
                     )
                     DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    stringResource(R.string.finger_mode) + ": " + stringResource(
+                                        when (state.stylus.fingerAction) {
+                                            com.nanote.app.data.FingerAction.DRAW -> R.string.finger_draw
+                                            com.nanote.app.data.FingerAction.IGNORE -> R.string.finger_ignore
+                                            else -> R.string.finger_scroll
+                                        }
+                                    )
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    when (state.stylus.fingerAction) {
+                                        com.nanote.app.data.FingerAction.DRAW -> Icons.Rounded.Gesture
+                                        com.nanote.app.data.FingerAction.IGNORE -> Icons.Rounded.PanTool
+                                        else -> Icons.Rounded.PanTool
+                                    },
+                                    null
+                                )
+                            },
+                            onClick = {
+                                moreOpen = false
+                                onFingerModeChange(
+                                    when (state.stylus.fingerAction) {
+                                        com.nanote.app.data.FingerAction.DRAW -> com.nanote.app.data.FingerAction.SCROLL
+                                        com.nanote.app.data.FingerAction.SCROLL -> com.nanote.app.data.FingerAction.IGNORE
+                                        else -> com.nanote.app.data.FingerAction.DRAW
+                                    }
+                                )
+                            }
+                        )
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.hand_tool)) },
                             leadingIcon = { Icon(Icons.Rounded.PanTool, null) },

@@ -33,6 +33,11 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -50,6 +55,7 @@ import com.nanote.app.data.db.PageEntity
 import com.nanote.app.domain.InkPoint
 import com.nanote.app.domain.PageContentDto
 import com.nanote.app.domain.PenConfig
+import com.nanote.app.data.FingerAction as FingerActionSettings
 import com.nanote.app.domain.ShapeConfig
 import com.nanote.app.domain.ShapeType
 import com.nanote.app.domain.StrokeDto
@@ -102,6 +108,8 @@ data class NoteCanvasCallbacks(
     val placeEnd: () -> Unit = {},
     /** Any pointer went down on the canvas (used to commit the inline text editor). */
     val onCanvasTouch: () -> Unit = {},
+    /** Turn pages by [delta] (±1, Int.MAX/MIN for first/last) — buttons & keyboard. */
+    val onPageTurn: (Int) -> Unit = {},
     /** Text tool dragged a box (page-local left/top/width) to create a text element. */
     val onTextDrag: (String, Float, Float, Float) -> Unit = { _, _, _, _ -> },
     /** Closed pen loop became a lasso selection ("circle to lasso"). */
@@ -114,22 +122,46 @@ data class NoteCanvasCallbacks(
     val selectionTransformEnd: () -> Unit = {}
 )
 
-/** Computes vertical page positions inside the content space. */
-class PageLayoutInfo(val pages: List<PageEntity>) {
+/**
+ * Computes page positions inside the content space.
+ *  - VERTICAL: the classic continuous column (pages stacked top to bottom);
+ *  - PAGED: the pages sit side by side so panning / flinging horizontally
+ *    flips through them like a horizontal notebook.
+ */
+class PageLayoutInfo(val pages: List<PageEntity>, val horizontal: Boolean = false) {
     val tops: FloatArray = FloatArray(pages.size)
+    /** Horizontal offset of every page (0 in vertical mode). */
+    val lefts: FloatArray = FloatArray(pages.size)
     val contentW: Float
     val contentH: Float
+    /** Width used for the initial "fit" (one page in paged mode). */
+    val fitW: Float
 
     init {
-        var y = PAGE_PAD
-        var maxW = 0f
-        pages.forEachIndexed { i, p ->
-            tops[i] = y
-            y += p.height + PAGE_GAP
-            if (p.width > maxW) maxW = p.width
+        if (horizontal) {
+            var x = PAGE_PAD
+            var maxH = 0f
+            pages.forEachIndexed { i, p ->
+                lefts[i] = x
+                tops[i] = PAGE_PAD
+                x += p.width + PAGE_GAP
+                if (p.height > maxH) maxH = p.height
+            }
+            contentW = if (pages.isEmpty()) 595f + PAGE_PAD * 2 else x - PAGE_GAP + PAGE_PAD
+            contentH = if (pages.isEmpty()) PAGE_PAD * 2 else maxH + PAGE_PAD * 2
+            fitW = (pages.firstOrNull()?.width ?: 595f) + PAGE_PAD * 2
+        } else {
+            var y = PAGE_PAD
+            var maxW = 0f
+            pages.forEachIndexed { i, p ->
+                tops[i] = y
+                y += p.height + PAGE_GAP
+                if (p.width > maxW) maxW = p.width
+            }
+            contentH = if (pages.isEmpty()) PAGE_PAD * 2 else y - PAGE_GAP + PAGE_PAD
+            contentW = if (pages.isEmpty()) 595f + PAGE_PAD * 2 else maxW + PAGE_PAD * 2
+            fitW = contentW
         }
-        contentH = if (pages.isEmpty()) PAGE_PAD * 2 else y - PAGE_GAP + PAGE_PAD
-        contentW = if (pages.isEmpty()) 595f + PAGE_PAD * 2 else maxW + PAGE_PAD * 2
     }
 
     fun topOf(pageId: String): Float? {
@@ -137,12 +169,23 @@ class PageLayoutInfo(val pages: List<PageEntity>) {
         return if (idx >= 0) tops[idx] else null
     }
 
+    fun leftOf(pageId: String): Float? {
+        val idx = pages.indexOfFirst { it.id == pageId }
+        return if (idx >= 0) lefts[idx] else null
+    }
+
     fun topOfIndex(index: Int): Float = tops.getOrNull(index) ?: 0f
+    fun leftOfIndex(index: Int): Float = lefts.getOrNull(index) ?: 0f
 
     fun pageAt(x: Float, y: Float): PageEntity? {
         pages.forEachIndexed { i, p ->
-            val top = tops[i]
-            if (y >= top && y < top + p.height && x >= 0f && x <= p.width) return p
+            if (horizontal) {
+                val left = lefts[i]
+                if (x >= left && x < left + p.width && y >= PAGE_PAD && y < PAGE_PAD + p.height) return p
+            } else {
+                val top = tops[i]
+                if (y >= top && y < top + p.height && x >= 0f && x <= p.width) return p
+            }
         }
         return null
     }
@@ -166,6 +209,7 @@ private const val MODE_LASER = 6
 private const val MODE_HANDLE = 7
 private const val MODE_PLACE = 8
 private const val MODE_TEXTDRAG = 9
+private const val MODE_IGNORE = 10
 
 /** Handles of the selection box (corners, edge midpoints, rotation). */
 private const val HANDLE_TL = 0
@@ -201,6 +245,10 @@ fun NoteCanvas(
     zoom: ZoomState,
     stylusOnly: Boolean,
     live: EditorLiveFlows,
+    /** VERTICAL (continuous) or PAGED (pages side by side, horizontal flips). */
+    pageMode: String = "VERTICAL",
+    /** What a single finger does: DRAW / SCROLL / IGNORE. */
+    fingerAction: String = "SCROLL",
     textSelectionActive: Boolean = false,
     callbacks: NoteCanvasCallbacks,
     modifier: Modifier = Modifier
@@ -233,7 +281,7 @@ fun NoteCanvas(
     val textMeasurer = rememberTextMeasurer()
     // pointerInput(Unit) captures values once - keep these updated manually.
     val selActive = rememberUpdatedState(textSelectionActive)
-    val layout = remember(state.pages) { PageLayoutInfo(state.pages) }
+    val layout = remember(state.pages, pageMode) { PageLayoutInfo(state.pages, horizontal = pageMode == "PAGED") }
     val layoutState = rememberUpdatedState(layout)
 
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
@@ -250,7 +298,7 @@ fun NoteCanvas(
     val pictureCache = remember { HashMap<String, Pair<Long, Picture>>() }
 
     LaunchedEffect(layout) {
-        zoom.updateContent(layout.contentW, layout.contentH)
+        zoom.updateContent(layout.contentW, layout.contentH, layout.fitW)
     }
 
     fun reportVisible() {
@@ -259,13 +307,20 @@ fun NoteCanvas(
         if (l.pages.isEmpty() || vp == IntSize.Zero) return
         val topContent = zoom.screenToContent(Offset(0f, 0f)).y
         val bottomContent = zoom.screenToContent(Offset(0f, vp.height.toFloat())).y
+        val leftContent = zoom.screenToContent(Offset(0f, 0f)).x
+        val rightContent = zoom.screenToContent(Offset(vp.width.toFloat(), 0f)).x
+        val centerX = (leftContent + rightContent) / 2f
         val centerY = (topContent + bottomContent) / 2f
         val visible = mutableSetOf<String>()
         var current = -1
         l.pages.forEachIndexed { i, p ->
             val top = l.tops[i]
-            if (top + p.height >= topContent && top <= bottomContent) visible.add(p.id)
-            if (centerY >= top && centerY < top + p.height) current = i
+            val left = l.lefts[i]
+            if (top + p.height >= topContent && top <= bottomContent &&
+                left + p.width >= leftContent && left <= rightContent
+            ) visible.add(p.id)
+            val inX = if (l.horizontal) centerX >= left && centerX < left + p.width else true
+            if (inX && centerY >= top && centerY < top + p.height) current = i
         }
         cb.value.onVisiblePages(visible)
         if (current >= 0) cb.value.onCurrentPage(current)
@@ -299,8 +354,9 @@ fun NoteCanvas(
         val pid = s.selectedPageId ?: return null
         val content = s.contents[pid] ?: return null
         val top = layoutState.value.topOf(pid) ?: return null
+        val left = layoutState.value.leftOf(pid) ?: 0f
         val bb = SelectionGeometry.selectionBBox(content, s.selection) ?: return null
-        val local = Offset(contentPoint.x, contentPoint.y - top)
+        val local = Offset(contentPoint.x - left, contentPoint.y - top)
         val radius = 16f / zoom.scale
         val pad = 4f / zoom.scale
         val l = bb[0] - pad; val t = bb[1] - pad; val r = bb[2] + pad; val b = bb[3] + pad
@@ -329,6 +385,22 @@ fun NoteCanvas(
                 canvasSize = it
                 zoom.updateViewport(it)
             }
+            .onPreviewKeyEvent { event ->
+                // Hardware keyboard page navigation.
+                if (event.type == androidx.compose.ui.input.key.KeyEventType.KeyUp) {
+                    val target = when (event.key) {
+                        androidx.compose.ui.input.key.Key.PageDown, androidx.compose.ui.input.key.Key.DirectionRight -> 1
+                        androidx.compose.ui.input.key.Key.PageUp, androidx.compose.ui.input.key.Key.DirectionLeft -> -1
+                        androidx.compose.ui.input.key.Key.MoveEnd -> Int.MAX_VALUE
+                        androidx.compose.ui.input.key.Key.MoveHome -> Int.MIN_VALUE
+                        else -> 0
+                    }
+                    if (target != 0) {
+                        cb.value.onPageTurn(target)
+                        true
+                    } else false
+                } else false
+            }
             .pointerInput(Unit) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
@@ -339,7 +411,9 @@ fun NoteCanvas(
                     val isStylus = down.type == PointerType.Stylus
                     val isPenEraser = down.type == PointerType.Eraser
                     val isMouse = down.type == PointerType.Mouse
-                    val canDraw = isStylus || isMouse || isPenEraser || !stylusOnly
+                    val canDraw = isStylus || isMouse || isPenEraser ||
+                        (!stylusOnly && fingerAction != FingerActionSettings.IGNORE)
+                    val fingerIgnore = !isStylus && !isMouse && !isPenEraser && fingerAction == FingerActionSettings.IGNORE
 
                     // Hand tool always pans, regardless of pointer type.
                     val isHandTool = s.tool == Tool.HAND
@@ -353,25 +427,32 @@ fun NoteCanvas(
                     // page's top-left). The canvas renders each page picture translated by
                     // its top offset, so strokes must be stored page-relative to land
                     // exactly under the pen tip on every page (PDF or paper).
-                    var mode = MODE_PAN
+                    var mode = if (fingerIgnore) MODE_IGNORE else MODE_PAN
                     var handleKind = -1
                     var holdDone = false
                     var textDragStart = Offset.Zero
                     var pageId: String? = null
                     var pageTop = 0f // content-space Y of the active page's top edge
+                    var pageLeft = 0f // content-space X of the active page's left edge (paged mode)
                     val downContent = zoom.screenToContent(down.position)
+                    fun setPage(p: PageEntity?) {
+                        if (p != null) {
+                            pageId = p.id
+                            pageTop = layoutState.value.topOf(p.id) ?: 0f
+                            pageLeft = layoutState.value.leftOf(p.id) ?: 0f
+                        }
+                    }
 
                     when {
                         canDraw && (effectiveTool == Tool.PEN || effectiveTool == Tool.HIGHLIGHTER) -> {
                             val hit = layoutState.value.pageAt(downContent.x, downContent.y)
                             if (hit != null) {
                                 mode = MODE_DRAW
-                                pageId = hit.id
-                                pageTop = layoutState.value.topOf(hit.id) ?: 0f
+                                setPage(hit)
                                 liveStrokePageId = hit.id
                                 cb.value.strokeBegin(
                                     hit.id,
-                                    InkPoint(downContent.x, downContent.y - pageTop, down.pressure, down.uptimeMillis)
+                                    InkPoint(downContent.x - pageLeft, downContent.y - pageTop, down.pressure, down.uptimeMillis)
                                 )
                             }
                         }
@@ -379,19 +460,17 @@ fun NoteCanvas(
                             val hit = layoutState.value.pageAt(downContent.x, downContent.y)
                             if (hit != null) {
                                 mode = MODE_DRAW
-                                pageId = hit.id
-                                pageTop = layoutState.value.topOf(hit.id) ?: 0f
+                                setPage(hit)
                                 liveShapePageId = hit.id
-                                liveShape = QuadRect(downContent.x, downContent.y - pageTop, 0f, 0f)
+                                liveShape = QuadRect(downContent.x - pageLeft, downContent.y - pageTop, 0f, 0f)
                             }
                         }
                         canDraw && effectiveTool == Tool.ERASER -> {
                             val hit = layoutState.value.pageAt(downContent.x, downContent.y)
                             if (hit != null) {
                                 mode = MODE_ERASE
-                                pageId = hit.id
-                                pageTop = layoutState.value.topOf(hit.id) ?: 0f
-                                cb.value.eraseAt(hit.id, downContent.x, downContent.y - pageTop)
+                                setPage(hit)
+                                cb.value.eraseAt(hit.id, downContent.x - pageLeft, downContent.y - pageTop)
                             }
                         }
                         canDraw && effectiveTool == Tool.LASSO -> {
@@ -402,21 +481,21 @@ fun NoteCanvas(
                                 pageId = s.selectedPageId
                                 handleKind = handle.first
                                 pageTop = handle.second
+                                pageLeft = layoutState.value.leftOf(s.selectedPageId ?: "") ?: 0f
                                 cb.value.selectionTransformBegin()
                                 if (handleKind == HANDLE_ROTATE) {
-                                    cb.value.selectionRotateBegin(downContent.x, downContent.y - pageTop)
+                                    cb.value.selectionRotateBegin(downContent.x - pageLeft, downContent.y - pageTop)
                                 }
                             } else if (s.selection.isNotEmpty() && hitSelection(downContent)) {
                                 mode = MODE_MOVE
                                 pageId = s.selectedPageId
                             } else if (hit != null) {
                                 mode = MODE_LASSO
-                                pageId = hit.id
-                                pageTop = layoutState.value.topOf(hit.id) ?: 0f
+                                setPage(hit)
                                 lassoPageId = hit.id
                                 cb.value.lassoBegin(
                                     hit.id,
-                                    InkPoint(downContent.x, downContent.y - pageTop, down.pressure, down.uptimeMillis)
+                                    InkPoint(downContent.x - pageLeft, downContent.y - pageTop, down.pressure, down.uptimeMillis)
                                 )
                             }
                         }
@@ -426,9 +505,8 @@ fun NoteCanvas(
                             val hit = layoutState.value.pageAt(downContent.x, downContent.y)
                             if (hit != null) {
                                 mode = MODE_TEXTDRAG
-                                pageId = hit.id
-                                pageTop = layoutState.value.topOf(hit.id) ?: 0f
-                                textDragStart = Offset(downContent.x, downContent.y - pageTop)
+                                setPage(hit)
+                                textDragStart = Offset(downContent.x - pageLeft, downContent.y - pageTop)
                                 liveTextPage = hit.id
                                 liveTextRect = floatArrayOf(textDragStart.x, textDragStart.y, textDragStart.x, textDragStart.y)
                             }
@@ -437,11 +515,10 @@ fun NoteCanvas(
                             val hit = layoutState.value.pageAt(downContent.x, downContent.y)
                             if (hit != null) {
                                 mode = MODE_PLACE
-                                pageId = hit.id
-                                pageTop = layoutState.value.topOf(hit.id) ?: 0f
+                                setPage(hit)
                                 cb.value.placeBegin(
                                     hit.id,
-                                    InkPoint(downContent.x, downContent.y - pageTop, 0f, down.uptimeMillis)
+                                    InkPoint(downContent.x - pageLeft, downContent.y - pageTop, 0f, down.uptimeMillis)
                                 )
                             }
                         }
@@ -459,7 +536,7 @@ fun NoteCanvas(
 
                     val drawingShape = isShapeTool && mode == MODE_DRAW
                     val shapeStart =
-                        if (drawingShape) Offset(downContent.x, downContent.y - pageTop) else Offset.Zero
+                        if (drawingShape) Offset(downContent.x - pageLeft, downContent.y - pageTop) else Offset.Zero
 
                     var lastPos = down.position
                     val velocity = androidx.compose.ui.input.pointer.util.VelocityTracker()
@@ -479,12 +556,12 @@ fun NoteCanvas(
                                 if (drawingShape) {
                                     liveShape = QuadRect(
                                         shapeStart.x, shapeStart.y,
-                                        contentP.x,                 // page-local x
-                                        contentP.y - pageTop        // page-local y
+                                        contentP.x - pageLeft,     // page-local x
+                                        contentP.y - pageTop       // page-local y
                                     )
                                 } else {
                                     cb.value.strokeMove(
-                                        InkPoint(contentP.x, contentP.y - pageTop, active.pressure, active.uptimeMillis)
+                                        InkPoint(contentP.x - pageLeft, contentP.y - pageTop, active.pressure, active.uptimeMillis)
                                     )
                                 }
                             }
@@ -493,11 +570,12 @@ fun NoteCanvas(
                                 val pid = hitPage?.id ?: pageId
                                 if (pid != null) {
                                     val t = hitPage?.let { layoutState.value.topOf(it.id) } ?: pageTop
-                                    cb.value.eraseAt(pid, contentP.x, contentP.y - t)
+                                    val l = hitPage?.let { layoutState.value.leftOf(it.id) } ?: pageLeft
+                                    cb.value.eraseAt(pid, contentP.x - l, contentP.y - t)
                                 }
                             }
                             MODE_LASSO -> cb.value.lassoMove(
-                                InkPoint(contentP.x, contentP.y - pageTop, active.pressure, active.uptimeMillis)
+                                InkPoint(contentP.x - pageLeft, contentP.y - pageTop, active.pressure, active.uptimeMillis)
                             )
                             MODE_MOVE -> cb.value.selectionMoveBy(
                                 delta.x / zoom.scale,
@@ -507,12 +585,12 @@ fun NoteCanvas(
                                 InkPoint(contentP.x, contentP.y, 0f, active.uptimeMillis)
                             )
                             MODE_PLACE -> cb.value.placeMove(
-                                InkPoint(contentP.x, contentP.y - pageTop, 0f, active.uptimeMillis)
+                                InkPoint(contentP.x - pageLeft, contentP.y - pageTop, 0f, active.uptimeMillis)
                             )
                             MODE_TEXTDRAG -> {
                                 liveTextRect = floatArrayOf(
-                                    min(textDragStart.x, contentP.x), min(textDragStart.y, contentP.y - pageTop),
-                                    max(textDragStart.x, contentP.x), max(textDragStart.y, contentP.y - pageTop)
+                                    min(textDragStart.x, contentP.x - pageLeft), min(textDragStart.y, contentP.y - pageTop),
+                                    max(textDragStart.x, contentP.x - pageLeft), max(textDragStart.y, contentP.y - pageTop)
                                 )
                             }
                             MODE_HANDLE -> {
@@ -554,10 +632,11 @@ fun NoteCanvas(
                                 val closed = pts.size >= 12 &&
                                     hypot(pts.first().x - pts.last().x, pts.first().y - pts.last().y) < closedGap &&
                                     (maxX - minX) >= minDim && (maxY - minY) >= minDim
-                                if (closed && pageId != null) {
+                                val circlePage = pageId
+                                if (closed && circlePage != null) {
                                     cb.value.strokeCancel()
                                     liveStrokePageId = null
-                                    cb.value.lassoFromPoints(pageId!!, pts)
+                                    cb.value.lassoFromPoints(circlePage, pts)
                                     // Let the user move the new selection right away.
                                     mode = MODE_MOVE
                                     pageId = st.value.selectedPageId ?: pageId
@@ -606,11 +685,12 @@ fun NoteCanvas(
                         MODE_TEXTDRAG -> {
                             val r = liveTextRect
                             liveTextRect = null
-                            if (pageId != null) {
+                            val dragPage = pageId
+                            if (dragPage != null) {
                                 if (farMoved && r != null && (r[2] - r[0]) > 40f) {
-                                    cb.value.onTextDrag(pageId, r[0], r[1], (r[2] - r[0]).coerceAtLeast(80f))
+                                    cb.value.onTextDrag(dragPage, r[0], r[1], (r[2] - r[0]).coerceAtLeast(80f))
                                 } else {
-                                    cb.value.onTap(pageId, textDragStart.x, textDragStart.y)
+                                    cb.value.onTap(dragPage, textDragStart.x, textDragStart.y)
                                 }
                             }
                         }
@@ -621,6 +701,9 @@ fun NoteCanvas(
                             continue
                         }
 
+                        if (mode == MODE_IGNORE) {
+                            continue
+                        }
                         if (mode == MODE_PAN || mode == MODE_ZOOM) {
                             if (pressed.size == 1) {
                                 val c = pressed[0]
@@ -793,16 +876,17 @@ fun NoteCanvas(
                     pictureCache[page.id] = cached
                 }
 
+                val left = layout.lefts[index]
                 drawIntoCanvas { c ->
                     c.nativeCanvas.save()
-                    c.nativeCanvas.translate(0f, top)
+                    c.nativeCanvas.translate(left, top)
                     c.nativeCanvas.drawPicture(cached!!.second)
                     c.nativeCanvas.restore()
                 }
 
                 drawRect(
                     color = borderColor,
-                    topLeft = Offset(0f, top),
+                    topLeft = Offset(left, top),
                     size = Size(page.width, page.height),
                     style = Stroke(width = 1f / zoom.scale)
                 )
@@ -822,9 +906,10 @@ fun NoteCanvas(
                                 state.contents[pg.id]?.images ?: emptyList()
                             ) { rel -> cb.value.imageDecoder(rel) }
                         }
+                        val left = layout.leftOf(pid) ?: 0f
                         drawIntoCanvas { c ->
                             c.nativeCanvas.save()
-                            c.nativeCanvas.translate(0f, top)
+                            c.nativeCanvas.translate(left, top)
                             PagePainter.drawStroke(c.nativeCanvas, ls, base)
                             c.nativeCanvas.restore()
                         }
@@ -848,14 +933,15 @@ fun NoteCanvas(
             // live text box being sized with the stylus (text tool drag)
             liveTextRect?.let { r ->
                 val tt = liveTextPage?.let { layout.topOf(it) } ?: 0f
+                val tl = liveTextPage?.let { layout.leftOf(it) } ?: 0f
                 drawRect(
                     color = selectionColor.copy(alpha = 0.08f),
-                    topLeft = Offset(r[0], r[1] + tt),
+                    topLeft = Offset(r[0] + tl, r[1] + tt),
                     size = Size(r[2] - r[0], (r[3] - r[1]).coerceAtLeast(18f))
                 )
                 drawRect(
                     color = selectionColor,
-                    topLeft = Offset(r[0], r[1] + tt),
+                    topLeft = Offset(r[0] + tl, r[1] + tt),
                     size = Size(r[2] - r[0], (r[3] - r[1]).coerceAtLeast(18f)),
                     style = Stroke(width = 1.2f / zoom.scale)
                 )
@@ -864,14 +950,15 @@ fun NoteCanvas(
             // live image placement rectangle (tap = default size, drag = fit inside)
             livePlaceRect?.let { r ->
                 val top = livePlacePage?.let { layout.topOf(it) } ?: 0f
+                val left = livePlacePage?.let { layout.leftOf(it) } ?: 0f
                 drawRect(
                     color = selectionColor.copy(alpha = 0.15f),
-                    topLeft = Offset(r[0], r[1] + top),
+                    topLeft = Offset(r[0] + left, r[1] + top),
                     size = Size(r[2] - r[0], r[3] - r[1])
                 )
                 drawRect(
                     color = selectionColor,
-                    topLeft = Offset(r[0], r[1] + top),
+                    topLeft = Offset(r[0] + left, r[1] + top),
                     size = Size(r[2] - r[0], r[3] - r[1]),
                     style = Stroke(width = 1.5f / zoom.scale, pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f / zoom.scale, 6f / zoom.scale)))
                 )
@@ -884,9 +971,10 @@ fun NoteCanvas(
                     val top = layout.topOf(pid)
                     if (top != null) {
                         val cfg = state.shapeConfig
+                        val left = layout.leftOf(pid) ?: 0f
                         drawIntoCanvas { c ->
                             c.nativeCanvas.save()
-                            c.nativeCanvas.translate(0f, top)
+                            c.nativeCanvas.translate(left, top)
                             ShapeRenderer.draw(
                                 c.nativeCanvas, cfg.shapeType, rect.x1, rect.y1, rect.x2, rect.y2, cfg
                             )
@@ -899,17 +987,18 @@ fun NoteCanvas(
             // snap-to-align guides (page-local lines of the active page)
             if (snapGuides.isNotEmpty()) {
                 val gTop = state.selectedPageId?.let { layout.topOf(it) } ?: 0f
+                val gLeft = state.selectedPageId?.let { layout.leftOf(it) } ?: 0f
                 val gPage = state.selectedPageId?.let { id -> layout.pages.firstOrNull { it.id == id } }
                 val gBottom = gTop + (gPage?.height ?: 0f)
                 val gRight = gPage?.width ?: size.width / zoom.scale
                 snapGuides.forEach { g ->
                     val path = Path()
                     if (g.vertical) {
-                        path.moveTo(g.pos, gTop)
-                        path.lineTo(g.pos, gBottom)
+                        path.moveTo(g.pos + gLeft, gTop)
+                        path.lineTo(g.pos + gLeft, gBottom)
                     } else {
-                        path.moveTo(0f, g.pos + gTop)
-                        path.lineTo(gRight, g.pos + gTop)
+                        path.moveTo(gLeft, g.pos + gTop)
+                        path.lineTo(gLeft + gRight, g.pos + gTop)
                     }
                     drawPath(
                         path = path,
@@ -926,6 +1015,7 @@ fun NoteCanvas(
             liveLasso?.let { poly ->
                 if (poly.size > 1) {
                     val top = lassoPageId?.let { layout.topOf(it) } ?: 0f
+                    val left = lassoPageId?.let { layout.leftOf(it) } ?: 0f
                     val lassoStyle = Stroke(
                         width = 1.4f / zoom.scale,
                         cap = StrokeCap.Round,
@@ -939,14 +1029,14 @@ fun NoteCanvas(
                         val c = poly[2]
                         drawRect(
                             color = lassoColor,
-                            topLeft = Offset(min(a.x, c.x), min(a.y, c.y) + top),
+                            topLeft = Offset(min(a.x, c.x) + left, min(a.y, c.y) + top),
                             size = Size(abs(c.x - a.x), abs(c.y - a.y)),
                             style = lassoStyle
                         )
                     } else {
                         val path = Path()
-                        path.moveTo(poly[0].x, poly[0].y + top)
-                        poly.drop(1).forEach { path.lineTo(it.x, it.y + top) }
+                        path.moveTo(poly[0].x + left, poly[0].y + top)
+                        poly.drop(1).forEach { path.lineTo(it.x + left, it.y + top) }
                         drawPath(path = path, color = lassoColor, style = lassoStyle)
                     }
                 }
@@ -957,6 +1047,7 @@ fun NoteCanvas(
                 val pid = state.selectedPageId
                 if (pid != null) {
                     val top = layout.topOf(pid) ?: 0f
+                    val left = layout.leftOf(pid) ?: 0f
                     val content = state.contents[pid] ?: PageContentDto.EMPTY
                     val bb = SelectionGeometry.selectionBBox(content, state.selection)
                     if (bb != null) {
@@ -974,7 +1065,7 @@ fun NoteCanvas(
 
                         drawRect(
                             color = selectionColor,
-                            topLeft = Offset(l, t + top),
+                            topLeft = Offset(l + left, t + top),
                             size = Size(r - l, b - t),
                             style = Stroke(width = lineWidth)
                         )
@@ -982,31 +1073,31 @@ fun NoteCanvas(
                         val rotY = t - 30f / zoom.scale
                         drawLine(
                             color = selectionColor,
-                            start = Offset(cx, t + top),
-                            end = Offset(cx, rotY + top),
+                            start = Offset(cx + left, t + top),
+                            end = Offset(cx + left, rotY + top),
                             strokeWidth = lineWidth
                         )
                         drawCircle(
                             color = handleFill,
                             radius = 7f / zoom.scale,
-                            center = Offset(cx, rotY + top)
+                            center = Offset(cx + left, rotY + top)
                         )
                         drawCircle(
                             color = handleBorder,
                             radius = 7f / zoom.scale,
-                            center = Offset(cx, rotY + top),
+                            center = Offset(cx + left, rotY + top),
                             style = Stroke(width = lineWidth)
                         )
                         // 8 resize handles
                         handlePositions(floatArrayOf(l, t, r, b)).forEach { (hx, hy) ->
                             drawRect(
                                 color = handleFill,
-                                topLeft = Offset(hx - handleSize / 2f, hy - handleSize / 2f + top),
+                                topLeft = Offset(hx - handleSize / 2f + left, hy - handleSize / 2f + top),
                                 size = Size(handleSize, handleSize)
                             )
                             drawRect(
                                 color = handleBorder,
-                                topLeft = Offset(hx - handleSize / 2f, hy - handleSize / 2f + top),
+                                topLeft = Offset(hx - handleSize / 2f + left, hy - handleSize / 2f + top),
                                 size = Size(handleSize, handleSize),
                                 style = Stroke(width = lineWidth)
                             )
@@ -1015,7 +1106,7 @@ fun NoteCanvas(
                         drawCircle(
                             color = selectionColor.copy(alpha = 0.9f),
                             radius = 2.6f / zoom.scale,
-                            center = Offset(cx, cy + top)
+                            center = Offset(cx + left, cy + top)
                         )
                         // rotation angle label
                         transformAngle?.let { angle ->
@@ -1028,7 +1119,7 @@ fun NoteCanvas(
                                     fontSize = 13.sp
                                 )
                             )
-                            val bg = Offset(r + 8f / zoom.scale, t + top)
+                            val bg = Offset(r + left + 8f / zoom.scale, t + top)
                             drawRect(
                                 color = selectionColor,
                                 topLeft = bg,

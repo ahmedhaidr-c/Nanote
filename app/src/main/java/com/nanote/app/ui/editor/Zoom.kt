@@ -31,9 +31,16 @@ class ZoomState {
     private var contentH = 0f
     private var viewport = IntSize.Zero
 
-    fun updateContent(contentWidth: Float, contentHeight: Float) {
+    /** Width used by the initial fit (one page in paged mode). */
+    private var fitContentW = 0f
+
+    /** Inertia scrolling can be disabled by the user (settings). */
+    var flingEnabled: Boolean = true
+
+    fun updateContent(contentWidth: Float, contentHeight: Float, fitWidth: Float = contentWidth) {
         contentW = contentWidth
         contentH = contentHeight
+        fitContentW = if (fitWidth > 0f) fitWidth else contentWidth
         maybeInit()
         clamp()
     }
@@ -46,7 +53,7 @@ class ZoomState {
 
     val fitScale: Float
         get() = if (viewport == IntSize.Zero || contentW <= 0f) 1f
-        else viewport.width / contentW
+        else viewport.width / (if (fitContentW > 0f) fitContentW else contentW)
 
     fun screenToContent(p: Offset): Offset =
         Offset((p.x - offset.x) / scale, (p.y - offset.y) / scale)
@@ -73,6 +80,7 @@ class ZoomState {
      */
     fun fling(vx: Float, vy: Float) {
         stopFling()
+        if (!flingEnabled) return
         if (kotlin.math.abs(vx) < 200f && kotlin.math.abs(vy) < 200f) return
         flingJob = scope.launch {
             // Each axis decays independently; the per-frame delta is applied to
@@ -148,6 +156,13 @@ class ZoomState {
     fun scrollToContentY(y: Float) {
         stopFling()
         offset = Offset(offset.x, -y * scale)
+        clamp()
+    }
+
+    /** Brings a content-space point to the top-left of the viewport. */
+    fun scrollToContent(x: Float, y: Float) {
+        stopFling()
+        offset = Offset(-x * scale, -y * scale)
         clamp()
     }
 

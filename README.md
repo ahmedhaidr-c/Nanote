@@ -127,6 +127,39 @@ MIT
 
 ---
 
+## v1.9.0 — Navigation & Page Transitions, Stylus System, Intro Fix
+
+### Fixed
+- **Brand intro glitch**: the word "Note" briefly appeared misplaced during the
+  NA → NaNote animation (the clipping box re-wrapped the text at width 0); it is
+  now laid out at full width and cropped instead.
+
+### Navigation & page transitions
+- **Page layouts**: vertical continuous (classic) or **horizontal page-by-page**
+  (pages side by side — panning and flinging horizontally flips through them).
+- **Programmatic transitions** with four styles (Instant / Slide / Fade / Flip)
+  and a configurable duration (90–800 ms), applied to every jump: quick bar,
+  page indicator, sidebar, thumbnails, search hits.
+- **Quick navigation bar**: first / previous / "x of y" (tap to type a page
+  number) / next / last plus a scrub slider with a live thumbnail of the target
+  page.
+- **Inertia scrolling** can be switched off; hardware keyboards flip pages with
+  PgUp / PgDn / arrows / Home / End.
+
+### Stylus & input system
+- **Barrel buttons** are read from the raw Android events (dispatched through
+  the activity, never consumed): single press, double press (350 ms window) and
+  the secondary button, each mapped to a configurable action (toggle eraser,
+  pen, previous tool, laser, lasso, undo, redo, next / previous page, none).
+- **Pressure system**: curve (soft / balanced / firm / linear) and strength
+  multiplier applied to every ink point, with a live pressure test pad in the
+  settings; hover / tilt / eraser state are shown in the diagnostics.
+- **Finger behaviour**: draw / scroll / ignore — plus a quick "finger mode"
+  item in the toolbar menu; palm rejection modes (off / balanced / strict).
+- Built-in stylus **profiles**: Writing, Drawing, Study, Presentation.
+
+---
+
 ## v1.8.1 — Stability Fixes
 
 - **Crash on fast page swipe**: the inertia scrolling used a frame clock that is

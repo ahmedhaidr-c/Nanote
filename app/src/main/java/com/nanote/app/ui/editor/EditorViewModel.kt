@@ -105,7 +105,16 @@ data class EditorUiState(
     /** Main floating toolbar docked at the top of the screen. */
     val toolbarAtTop: Boolean = false,
     /** Package of the AI assistant chosen by the user ("" = none). */
-    val aiAppPackage: String = ""
+    val aiAppPackage: String = "",
+    /** VERTICAL (continuous) or PAGED (side-by-side, horizontal flips). */
+    val pageMode: String = "VERTICAL",
+    /** Programmatic page transition style (INSTANT / SLIDE / FADE / FLIP). */
+    val transition: String = "SLIDE",
+    val transitionMs: Int = 240,
+    val quickNav: Boolean = true,
+    val flingEnabled: Boolean = true,
+    /** Stylus & input preferences (buttons, pressure, finger behaviour). */
+    val stylus: com.nanote.app.data.StylusSettings = com.nanote.app.data.StylusSettings()
 )
 
 /** Alignment guide (page-local coordinate) displayed while moving a selection. */
@@ -248,11 +257,24 @@ class EditorViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
-            // Editor appearance prefs (toolbar position, AI assistant).
+            // Editor appearance prefs (toolbar position, AI assistant, navigation).
             settingsRepo.editorPrefs.collect { prefs ->
                 _state.update {
-                    it.copy(toolbarAtTop = prefs.toolbarAtTop, aiAppPackage = prefs.aiAppPackage)
+                    it.copy(
+                        toolbarAtTop = prefs.toolbarAtTop,
+                        aiAppPackage = prefs.aiAppPackage,
+                        pageMode = prefs.pageMode,
+                        transition = prefs.transition,
+                        transitionMs = prefs.transitionMs,
+                        quickNav = prefs.quickNav,
+                        flingEnabled = prefs.flingEnabled
+                    )
                 }
+            }
+        }
+        viewModelScope.launch {
+            settingsRepo.stylusSettings.collect { stylus ->
+                _state.update { it.copy(stylus = stylus) }
             }
         }
         viewModelScope.launch {
@@ -594,7 +616,7 @@ class EditorViewModel @Inject constructor(
             color = config.color,
             size = config.size,
             alpha = if (isHighlighter) (config.opacity * 255).toInt().coerceIn(20, 250) else 255,
-            points = listOf(point)
+            points = listOf(point.copy(p = mapPressure(point.p)))
         )
     }
 
@@ -615,7 +637,7 @@ class EditorViewModel @Inject constructor(
         // only emits on structural inequality, so mutating a shared list would
         // silently stop live drawing. The copy is a flat list of immutable
         // points and stays cheap for real stroke lengths.
-        liveStroke.value = cur.copy(points = cur.points + point)
+        liveStroke.value = cur.copy(points = cur.points + point.copy(p = mapPressure(point.p)))
     }
 
     fun strokeEnd() {
@@ -1828,6 +1850,107 @@ class EditorViewModel @Inject constructor(
     fun setToolbarAtTop(top: Boolean) {
         _state.update { it.copy(toolbarAtTop = top) }
         viewModelScope.launch { settingsRepo.setToolbarAtTop(top) }
+    }
+
+    // ---------------- navigation preferences ----------------
+
+    fun setPageMode(mode: String) {
+        _state.update { it.copy(pageMode = mode) }
+        viewModelScope.launch { settingsRepo.setEditorPrefsValue(currentEditorPrefs()) }
+    }
+
+    fun setTransition(style: String) {
+        _state.update { it.copy(transition = style) }
+        viewModelScope.launch { settingsRepo.setEditorPrefsValue(currentEditorPrefs()) }
+    }
+
+    fun setTransitionMs(ms: Int) {
+        _state.update { it.copy(transitionMs = ms.coerceIn(90, 800)) }
+        viewModelScope.launch { settingsRepo.setEditorPrefsValue(currentEditorPrefs()) }
+    }
+
+    fun setQuickNav(visible: Boolean) {
+        _state.update { it.copy(quickNav = visible) }
+        viewModelScope.launch { settingsRepo.setEditorPrefsValue(currentEditorPrefs()) }
+    }
+
+    fun setFlingEnabled(enabled: Boolean) {
+        _state.update { it.copy(flingEnabled = enabled) }
+        viewModelScope.launch { settingsRepo.setEditorPrefsValue(currentEditorPrefs()) }
+    }
+
+    private fun currentEditorPrefs(): com.nanote.app.data.EditorPrefs {
+        val s = _state.value
+        return com.nanote.app.data.EditorPrefs(
+            toolbarAtTop = s.toolbarAtTop,
+            aiAppPackage = s.aiAppPackage,
+            pageMode = s.pageMode,
+            transition = s.transition,
+            transitionMs = s.transitionMs,
+            quickNav = s.quickNav,
+            flingEnabled = s.flingEnabled
+        )
+    }
+
+    /** Page turn used by the quick bar and the keyboard. */
+    fun turnPage(delta: Int) {
+        val s = _state.value
+        if (s.pages.isEmpty()) return
+        val target = when {
+            delta >= Int.MAX_VALUE / 2 -> s.pages.lastIndex
+            delta <= Int.MIN_VALUE / 2 -> 0
+            else -> (s.currentPage + delta).coerceIn(0, s.pages.lastIndex)
+        }
+        setCurrentPage(target)
+    }
+
+    // ---------------- stylus actions ----------------
+
+    private var lastToolBeforeEraser: Tool = Tool.PEN
+    private var lastTool: Tool = Tool.PEN
+
+    /** Executes a stylus button action (see [com.nanote.app.data.StylusAction]). */
+    fun executeStylusAction(action: String) {
+        val s = _state.value
+        if (lastTool != s.tool) lastTool = s.tool
+        when (action) {
+            com.nanote.app.data.StylusAction.TOGGLE_ERASER -> {
+                if (s.tool == Tool.ERASER) {
+                    setTool(lastToolBeforeEraser.takeIf { it != Tool.ERASER } ?: Tool.PEN)
+                } else {
+                    lastToolBeforeEraser = s.tool
+                    setTool(Tool.ERASER)
+                }
+            }
+            com.nanote.app.data.StylusAction.TOGGLE_PEN -> setTool(Tool.PEN)
+            com.nanote.app.data.StylusAction.PREVIOUS_TOOL -> setTool(lastTool.takeIf { it != s.tool } ?: Tool.ERASER)
+            com.nanote.app.data.StylusAction.LASER -> setTool(Tool.LASER)
+            com.nanote.app.data.StylusAction.LASSO -> setTool(Tool.LASSO)
+            com.nanote.app.data.StylusAction.UNDO -> undo()
+            com.nanote.app.data.StylusAction.REDO -> redo()
+            com.nanote.app.data.StylusAction.NEXT_PAGE -> turnPage(1)
+            com.nanote.app.data.StylusAction.PREVIOUS_PAGE -> turnPage(-1)
+        }
+    }
+
+    /** Updates the persisted stylus settings (finger mode, actions…). */
+    fun updateStylus(transform: (com.nanote.app.data.StylusSettings) -> com.nanote.app.data.StylusSettings) {
+        val next = transform(_state.value.stylus)
+        _state.update { it.copy(stylus = next) }
+        viewModelScope.launch { settingsRepo.setStylusSettings(next) }
+    }
+
+    /** Pressure mapping used for every new ink point (curve × strength). */
+    fun mapPressure(raw: Float): Float {
+        val stylus = _state.value.stylus
+        val p = raw.coerceIn(0f, 1f)
+        val curve = when (stylus.pressureCurve) {
+            com.nanote.app.data.PressureCurve.SOFT -> p * p * p
+            com.nanote.app.data.PressureCurve.FIRM -> Math.pow(p.toDouble(), 0.5).toFloat()
+            com.nanote.app.data.PressureCurve.LINEAR -> p
+            else -> p * p * (3f - 2f * p) // BALANCED (smoothstep)
+        }
+        return (curve * stylus.pressureStrength).coerceIn(0.02f, 1f)
     }
 
     // ---------------- text & images ----------------

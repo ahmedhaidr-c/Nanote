@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -161,6 +162,7 @@ fun EditorScreen(
             onTap = { pageId, x, y -> startTextSession(pageId, x, y) },
             onTextDrag = { pageId, x, y, w -> startTextSession(pageId, x, y, w) },
             onCanvasTouch = { if (textSession != null) commitTextSession() },
+            onPageTurn = vm::turnPage,
             onLassoTap = { p, x, y ->
                 // A tap on a locked image selects it (so it can be unlocked);
                 // any other tap just clears the selection.
@@ -257,13 +259,36 @@ fun EditorScreen(
         }
     }
 
+    /** Animated jump to a page using the configured transition style. */
+    var pendingScroll by remember { mutableStateOf<Triple<Int, String, Int>?>(null) }
+    var pageFade by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
     fun jumpToPage(index: Int) {
-        val top = layout.topOfIndex(index)
-        zoom.scrollToContentY(top - 10f)
         vm.setCurrentPage(index)
+        pendingScroll = Triple(index, state.transition, state.transitionMs)
+    }
+    androidx.compose.runtime.LaunchedEffect(pendingScroll) {
+        val (index, style, ms) = pendingScroll ?: return@LaunchedEffect
+        val horizontal = layout.horizontal
+        val x = (if (horizontal) layout.leftOfIndex(index) else 0f) - 10f
+        val y = (if (horizontal) 0f else layout.topOfIndex(index)) - 10f
+        zoom.smoothScrollTo(x.coerceAtLeast(0f), y.coerceAtLeast(0f), style, ms, fade = { pageFade = it })
+        pageFade = 0f
     }
 
     // AI assistant chosen by the user
+    // Stylus barrel buttons (detected from the raw Android events).
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        com.nanote.app.input.StylusInputMonitor.buttonEvents.collect { ev ->
+            val action = when (ev.kind) {
+                com.nanote.app.input.StylusButtonKind.PRIMARY ->
+                    if (ev.press == com.nanote.app.input.StylusButtonPressType.DOUBLE) state.stylus.doublePressAction
+                    else state.stylus.primaryAction
+                com.nanote.app.input.StylusButtonKind.SECONDARY -> state.stylus.secondaryAction
+            }
+            vm.executeStylusAction(action)
+        }
+    }
+
     val aiApp = AiApps.byPackage(state.aiAppPackage)
 
     Box(
@@ -278,11 +303,14 @@ fun EditorScreen(
                 // ---- Canvas workspace (+ optional pages sidebar on tablets) ----
                 Row(Modifier.fillMaxSize()) {
                 Box(Modifier.weight(1f)) {
+                    zoom.flingEnabled = state.flingEnabled
                     NoteCanvas(
                         state = state,
                         zoom = zoom,
-                        stylusOnly = settings.stylusOnly,
+                        stylusOnly = settings.stylusOnly || state.stylus.palmRejection != com.nanote.app.data.PalmRejection.OFF,
                         live = vm.live,
+                        pageMode = state.pageMode,
+                        fingerAction = state.stylus.fingerAction,
                         textSelectionActive = textSelection != null,
                         callbacks = callbacks,
                         modifier = Modifier.fillMaxSize()
@@ -464,6 +492,42 @@ fun EditorScreen(
                         modifier = Modifier.align(Alignment.TopCenter)
                     )
 
+                    // Transition fade scrim (FADE style).
+                    if (pageFade > 0f) {
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .background(MaterialTheme.colorScheme.background.copy(alpha = pageFade))
+                        )
+                    }
+
+                    // ---- Quick page navigation bar (auto-hides with the setting) ----
+                    if (state.quickNav && state.pages.size > 1) {
+                        QuickNavBar(
+                            currentPage = state.currentPage,
+                            pageCount = state.pages.size,
+                            onTurn = vm::turnPage,
+                            onJump = ::jumpToPage,
+                            thumb = { pageIdx ->
+                                val page = state.pages.getOrNull(pageIdx) ?: return@QuickNavBar
+                                PageThumb(
+                                    page = page,
+                                    content = state.contents[page.id] ?: com.nanote.app.domain.PageContentDto.EMPTY,
+                                    version = state.versions[page.id] ?: 0L,
+                                    pdfBitmap = state.bitmaps[page.id],
+                                    highlight = true,
+                                    elevated = false,
+                                    renderPdfPage = { pdfIdx, wPx -> vm.renderPdfThumb(pdfIdx, wPx) },
+                                    modifier = Modifier.width(96.dp)
+                                )
+                            },
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .windowInsetsPadding(WindowInsets.navigationBars)
+                                .padding(bottom = if (state.toolbarAtTop) 12.dp else 72.dp)
+                        )
+                    }
+
                     // ---- Floating toolbar ----
                     val dockModifier = if (state.toolbarAtTop) {
                         Modifier
@@ -512,6 +576,7 @@ fun EditorScreen(
                         onLaserTrailChange = vm::setLaserTrailDp,
                         onLaserFadeChange = vm::setLaserFadeMs,
                         onLassoSettingsChange = vm::updateLassoSettings,
+                        onFingerModeChange = { mode -> vm.updateStylus { it.copy(fingerAction = mode) } },
                         onHighlighterStraight = vm::setHighlighterStraight,
                         modifier = dockModifier
                     )

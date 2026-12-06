@@ -102,13 +102,14 @@ fun TextSelectionOverlay(
         val sel = selection
         if (sel != null && sel.words.isNotEmpty()) {
             val pageTop = layout.topOf(sel.pageId) ?: 0f
+            val pageLeft = layout.leftOf(sel.pageId) ?: 0f
 
             // ---- selection bands ----
             Canvas(Modifier.fillMaxSize()) {
                 val color = Color(0xFF2563EB)
                 sel.lineRects.forEach { r ->
-                    val topLeft = contentToScreen(Offset(r[0], pageTop + r[1]), zoom)
-                    val bottomRight = contentToScreen(Offset(r[2], pageTop + r[3]), zoom)
+                    val topLeft = contentToScreen(Offset(pageLeft + r[0], pageTop + r[1]), zoom)
+                    val bottomRight = contentToScreen(Offset(pageLeft + r[2], pageTop + r[3]), zoom)
                     drawRoundRect(
                         color = color.copy(alpha = 0.26f),
                         topLeft = topLeft,
@@ -127,6 +128,7 @@ fun TextSelectionOverlay(
             SelectionHandle(
                 anchorContent = Offset(firstWord.x0, firstWord.lineBottom),
                 pageTop = pageTop,
+                pageLeft = pageLeft,
                 zoom = zoom,
                 label = stringResource(R.string.selection_start_handle),
                 onDrag = { x, y -> onHandleDrag(true, x, y) },
@@ -146,8 +148,8 @@ fun TextSelectionOverlay(
             val density = LocalDensity.current
             val menuH = with(density) { 52.dp.toPx() }
             val vMargin = with(density) { 84.dp.toPx() }
-            val selTopScreen = contentToScreen(Offset(b[0], pageTop + b[1]), zoom)
-            val selBottomScreen = contentToScreen(Offset(b[2], pageTop + b[3]), zoom)
+            val selTopScreen = contentToScreen(Offset(pageLeft + b[0], pageTop + b[1]), zoom)
+            val selBottomScreen = contentToScreen(Offset(pageLeft + b[2], pageTop + b[3]), zoom)
             val placeAbove = selTopScreen.y - menuH - 12f > vMargin
             val anchorY = if (placeAbove) selTopScreen.y - menuH - 12f
             else selBottomScreen.y + 12f
@@ -242,12 +244,13 @@ private fun contentToScreen(content: Offset, zoom: ZoomState): Offset =
 private fun SelectionHandle(
     anchorContent: Offset,
     pageTop: Float,
+    pageLeft: Float = 0f,
     zoom: ZoomState,
     label: String,
     onDrag: (Float, Float) -> Unit,
     onDragEnd: () -> Unit
 ) {
-    val anchor = contentToScreen(Offset(anchorContent.x, pageTop + anchorContent.y), zoom)
+    val anchor = contentToScreen(Offset(pageLeft + anchorContent.x, pageTop + anchorContent.y), zoom)
     val primary = MaterialTheme.colorScheme.primary
     val surface = MaterialTheme.colorScheme.surface
     val currentAnchor by rememberUpdatedState(anchor)
