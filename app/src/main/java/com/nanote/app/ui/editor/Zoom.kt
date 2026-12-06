@@ -6,7 +6,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.exponentialDecay
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.IntSize
 import kotlinx.coroutines.CoroutineScope
@@ -76,20 +75,26 @@ class ZoomState {
         stopFling()
         if (kotlin.math.abs(vx) < 200f && kotlin.math.abs(vy) < 200f) return
         flingJob = scope.launch {
+            // Each axis decays independently; the per-frame delta is applied to
+            // the pan from inside the animation block (no frame clock needed).
             coroutineScope {
                 val ax = Animatable(0f)
                 val ay = Animatable(0f)
-                launch { ax.animateDecay(vx, exponentialDecay(frictionMultiplier = 1.6f)) }
-                launch { ay.animateDecay(vy, exponentialDecay(frictionMultiplier = 1.6f)) }
-                var lastX = 0f
-                var lastY = 0f
-                while (ax.isRunning || ay.isRunning) {
-                    withFrameNanos { }
-                    val dx = ax.value - lastX
-                    val dy = ay.value - lastY
-                    lastX = ax.value
-                    lastY = ay.value
-                    if (dx != 0f || dy != 0f) panBy(Offset(dx, dy))
+                launch {
+                    var last = 0f
+                    ax.animateDecay(vx, exponentialDecay(frictionMultiplier = 1.6f)) {
+                        val dx = value - last
+                        last = value
+                        if (dx != 0f) panBy(Offset(dx, 0f))
+                    }
+                }
+                launch {
+                    var last = 0f
+                    ay.animateDecay(vy, exponentialDecay(frictionMultiplier = 1.6f)) {
+                        val dy = value - last
+                        last = value
+                        if (dy != 0f) panBy(Offset(0f, dy))
+                    }
                 }
             }
         }

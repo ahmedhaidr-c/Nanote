@@ -615,6 +615,7 @@ fun NoteCanvas(
                             }
                         }
                                 MODE_PLACE -> cb.value.placeEnd()
+                                MODE_TEXTDRAG -> liveTextRect = null
                             }
                             mode = MODE_ZOOM
                             continue

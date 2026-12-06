@@ -173,7 +173,8 @@ fun annotatedText(t: TextDto): AnnotatedString {
             else -> TextDirection.Content
         }
     )
-    return AnnotatedString(t.text, spanStyles, listOf(AnnotatedString.Range(paragraph, 0, n)))
+    return if (n > 0) AnnotatedString(t.text, spanStyles, listOf(AnnotatedString.Range(paragraph, 0, n)))
+    else AnnotatedString("", spanStyles)
 }
 
 private val TextUnitFactor = 12.sp

@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -35,6 +36,9 @@ class SettingsViewModel @Inject constructor(
     val settings = settingsRepository.settings
         .stateIn(viewModelScope, SharingStarted.Eagerly, AppSettings())
 
+    /** Raw flow: emits only real stored values (no placeholder), used for the intro flag. */
+    val settingsLoaded = settingsRepository.settings
+
     /** Quick light / dark switch used by the library header. */
     fun setThemeMode(mode: com.nanote.app.data.ThemeMode) {
         viewModelScope.launch { settingsRepository.setThemeMode(mode) }
@@ -54,7 +58,10 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             val vm: SettingsViewModel = hiltViewModel()
-            val settings by vm.settings.collectAsState()
+            // Wait for the stored settings before deciding whether this is the
+            // first launch (a placeholder would flash the intro on every start).
+            val loaded by vm.settingsLoaded.collectAsState(initial = null)
+            val settings = loaded ?: AppSettings()
             val dark = when (settings.themeMode) {
                 ThemeMode.SYSTEM -> isSystemInDarkTheme()
                 ThemeMode.LIGHT -> false
@@ -68,7 +75,14 @@ class MainActivity : ComponentActivity() {
                 androidx.compose.runtime.CompositionLocalProvider(com.nanote.app.ui.theme.LocalMotion provides motion) {
                     Box(modifier = Modifier.fillMaxSize()) {
                         NanoteApp()
-                        if (!settings.introSeen) {
+                        if (loaded == null) {
+                            // Settings still loading: keep the brand background only.
+                            Box(
+                                Modifier
+                                    .fillMaxSize()
+                                    .background(if (dark) androidx.compose.ui.graphics.Color(0xFF0F172A) else androidx.compose.ui.graphics.Color(0xFFF8FAFC))
+                            )
+                        } else if (!settings.introSeen) {
                             com.nanote.app.ui.theme.BrandIntro(dark = dark, animate = motion, onFinished = {
                                 splashDone = true
                                 vm.setIntroSeen(true)

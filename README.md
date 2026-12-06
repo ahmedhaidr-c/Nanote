@@ -127,6 +127,19 @@ MIT
 
 ---
 
+## v1.8.1 — Stability Fixes
+
+- **Crash on fast page swipe**: the inertia scrolling used a frame clock that is
+  not available outside Compose's composition; the fling now applies the
+  per-frame deltas from inside the decay animation itself.
+- **Brand intro flashed on every launch**: the first-launch decision waited for
+  the stored settings instead of a placeholder value.
+- Multi-selection PDF export no longer re-shares files from a previous export;
+  a second finger during a text-box drag clears the live rectangle; the inline
+  editor no longer builds an empty paragraph range for empty text.
+
+---
+
 ## v1.8.0 — Advanced Text Tool, Fling Scrolling, Stylus Laser & Motion Design
 
 ### Text tool (inline editor)

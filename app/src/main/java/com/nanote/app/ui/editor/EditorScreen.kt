@@ -111,7 +111,6 @@ fun EditorScreen(
         if (hit != null) {
             if (hit.locked) {
                 vm.clearSelection()
-                com.nanote.app.ui.editor.TextEditSession(pageId, hit, hit, androidx.compose.ui.text.input.TextFieldValue(hit.text))
                 vm.selectLockedText(pageId, hit.id)
             } else {
                 textSession = TextEditSession(

@@ -49,7 +49,7 @@
     <string name="reduce_motion">Reduce motion</string>
     <string name="reduce_motion_desc">Turns off interface animations (the brand intro, card and toolbar motion).</string>
     <string name="replay_intro">Replay brand intro</string>
-    <string name="replay_intro_desc">Play the NA → NaNote introduction again on the next launch.</string>
+    <string name="replay_intro_desc">Play the NA → NaNote introduction again now.</string>
     <string name="play">Replay</string>
     <string name="density">Density</string>
     <string name="density_compact">Compact</string>

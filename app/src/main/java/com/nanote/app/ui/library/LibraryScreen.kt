@@ -368,6 +368,7 @@ fun LibraryScreen(
                     if (targets.size == 1) {
                         exportNotebook(targets[0])
                     } else if (targets.size > 1) {
+                        exportedFiles.clear()
                         exportingCount = targets.size
                         targets.forEach { nb ->
                             vm.exportPdf(nb, exportsDir()) { file ->
