@@ -55,6 +55,8 @@ class LibreTranslateProvider @Inject constructor(
                 code == 403 || code == 401 -> TranslationOutcome.Failure("LibreTranslate rejected the API key", TranslationOutcome.Cause.BAD_KEY)
                 else -> TranslationOutcome.Failure("LibreTranslate error HTTP $code")
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             TranslationOutcome.Failure(noNetworkOrMessage(e), TranslationOutcome.Cause.NO_NETWORK)
         }

@@ -58,6 +58,8 @@ class MlKitProvider @Inject constructor(
             translator.downloadModelIfNeeded(DownloadConditions.Builder().build()).await()
             val result = translator.translate(text).await()
             TranslationOutcome.Success(result)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             val offline = e.message?.contains("offline", ignoreCase = true) == true
             TranslationOutcome.Failure(
@@ -90,6 +92,8 @@ class MlKitProvider @Inject constructor(
         return try {
             translator.downloadModelIfNeeded(DownloadConditions.Builder().build()).await()
             true
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             false
         } finally {

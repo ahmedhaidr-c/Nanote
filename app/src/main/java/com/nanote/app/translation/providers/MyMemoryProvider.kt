@@ -93,6 +93,8 @@ class MyMemoryProvider @Inject constructor() : TranslationProvider {
             val translated = obj["responseData"]?.jsonObject?.get("translatedText")?.jsonPrimitive?.content
             if (translated.isNullOrBlank()) TranslationOutcome.Failure("MyMemory returned no translation")
             else TranslationOutcome.Success(translated)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             TranslationOutcome.Failure(noNetworkOrMessage(e), TranslationOutcome.Cause.NO_NETWORK)
         }

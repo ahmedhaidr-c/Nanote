@@ -58,6 +58,8 @@ class MicrosoftProvider @Inject constructor(
                 code == 401 || code == 403 -> TranslationOutcome.Failure("Microsoft Translator rejected the key", TranslationOutcome.Cause.BAD_KEY)
                 else -> TranslationOutcome.Failure("Microsoft Translator error HTTP $code")
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             TranslationOutcome.Failure(noNetworkOrMessage(e), TranslationOutcome.Cause.NO_NETWORK)
         }

@@ -54,6 +54,8 @@ class DeepLProvider @Inject constructor(
                 code == 456 -> TranslationOutcome.Failure("DeepL character quota exceeded for this key")
                 else -> TranslationOutcome.Failure("DeepL error HTTP $code")
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             TranslationOutcome.Failure(noNetworkOrMessage(e), TranslationOutcome.Cause.NO_NETWORK)
         }
