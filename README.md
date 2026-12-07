@@ -132,6 +132,42 @@ MIT
 
 ---
 
+## v2.0.1 — Quality Audit Release
+
+### Fixed
+- **Edited originals are now translated**: corrections typed into the popup's
+  original field (e.g. OCR fixes) were ignored by re-translate/swap; every
+  path now uses the edited text.
+- **Privacy gate without holes**: changing the language or swapping directions
+  could send text to an online provider without the configured confirmation;
+  every translation path now goes through the gate.
+- **The personal dictionary actually works**: terms are protected with
+  placeholders *before* translation and restored to the user's preferred
+  form afterwards (the previous post-hoc replacement usually failed because
+  the provider had already translated the term).
+- **"Show original terms" implemented** (medical mode): a real glossary of the
+  matched dictionary terms is appended ("Hypertension — ارتفاع ضغط الدم").
+- **Long text with MyMemory**: automatic chunking on sentence/word boundaries
+  (~4 500 chars per request) instead of an error at 500.
+- **RTL text direction**: Arabic/Persian/Urdu results are right-aligned even
+  when the UI is English; icons mirror with the layout direction.
+- **Readable provider names** everywhere (popup footer, history) instead of
+  raw enum ids; language pickers only offer languages the selected provider
+  actually supports (capability-honest in both popup and settings).
+- **Insert-into-note scrolls to the inserted text box** via the animated page
+  jump, so it is immediately visible.
+- **Locale reset**: switching back to "System" language no longer leaves a
+  forced Arabic default in libraries reading `Locale.getDefault()`.
+- **DeepL request** no longer carries a stray empty `auth_key` parameter.
+- **ML Kit capability probe** closes its throw-away translator (native
+  resource leak) and history export shares the whole log as text.
+
+### Changed
+- **APK 41% smaller** (54 MB vs 91 MB): x86 / x86_64 emulator-only ABIs
+  removed — all physical Android devices (arm64 + armeabi-v7a) remain covered.
+
+---
+
 ## v2.0.0 — Translation Engine, Arabic Language, Library Cleanup
 
 ### NaNote Translation Engine (new)

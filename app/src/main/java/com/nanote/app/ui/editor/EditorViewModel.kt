@@ -1622,7 +1622,11 @@ class EditorViewModel @Inject constructor(
         }
     }
 
-    /** Inserts a translation into the current page as a new editable text box. */
+    /**
+     * Inserts a translation into the current page as a new editable text box
+     * and (via the shared nav-request mechanism) scrolls the view to it so
+     * the insertion is immediately visible.
+     */
     fun insertTranslationIntoNote(text: String) {
         if (text.isBlank()) return
         val s = _state.value
@@ -1631,6 +1635,9 @@ class EditorViewModel @Inject constructor(
         val size = 16f
         val width = ((page?.width ?: 595f) * 0.6f).coerceAtLeast(120f)
         addText(pageId, 24f, 24f, text, 0xFF1F2937, size, width)
+        // Bring the inserted text into view (animated page jump like the quick bar).
+        val index = s.pages.indexOfFirst { it.id == pageId }
+        if (index >= 0) requestPage(index)
     }
 
     fun runOcr(pageId: String) {

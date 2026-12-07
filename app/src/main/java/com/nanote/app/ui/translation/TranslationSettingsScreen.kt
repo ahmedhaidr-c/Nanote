@@ -247,8 +247,12 @@ fun TranslationSettingsScreen(
 
             // ---- Languages ----
             SectionLabel(stringResource(R.string.translation_default_target))
+            // Only languages the selected provider actually supports are offered.
+            val offeredProvider = runCatching { TranslationProviderId.valueOf(settings.provider) }
+                .getOrDefault(TranslationProviderId.MLKIT)
             LanguageDropdown(
                 selected = settings.targetLanguage,
+                offered = Languages.forProvider(offeredProvider),
                 onPick = { tag -> vm.update { it.copy(targetLanguage = tag) } }
             )
             SettingSwitch(
@@ -259,6 +263,7 @@ fun TranslationSettingsScreen(
             if (!settings.autoDetect) {
                 LanguageDropdown(
                     selected = settings.sourceLanguage,
+                    offered = Languages.forProvider(offeredProvider),
                     onPick = { tag -> vm.update { it.copy(sourceLanguage = tag) } }
                 )
             }
@@ -417,6 +422,17 @@ fun TranslationHistoryScreen(onBack: () -> Unit, vm: TranslationSettingsViewMode
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.back)) } },
                 actions = {
                     if (items.isNotEmpty()) {
+                        IconButton(onClick = {
+                            // Export the whole history as shareable text.
+                            val text = items.joinToString("\n\n") { item ->
+                                "• ${item.original}\n→ ${item.translated}\n(${Languages.nameOf(item.source)} → ${Languages.nameOf(item.target)}, ${item.provider})"
+                            }
+                            val send = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, text)
+                            }
+                            context.startActivity(Intent.createChooser(send, null))
+                        }) { Icon(Icons.Rounded.Share, stringResource(R.string.translation_export)) }
                         IconButton(onClick = vm::clearHistory) { Icon(Icons.Rounded.Delete, stringResource(R.string.translation_clear_all)) }
                     }
                 }
@@ -452,8 +468,13 @@ fun TranslationHistoryScreen(onBack: () -> Unit, vm: TranslationSettingsViewMode
                                 maxLines = 3
                             )
                             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
+                                val providerName = remember(item.provider) {
+                                    runCatching {
+                                        vm.engine.provider(TranslationProviderId.valueOf(item.provider)).displayName
+                                    }.getOrDefault(item.provider)
+                                }
                                 Text(
-                                    "${Languages.nameOf(item.source)} → ${Languages.nameOf(item.target)} • ${item.provider}",
+                                    "${Languages.nameOf(item.source)} → ${Languages.nameOf(item.target)} • $providerName",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.weight(1f)
@@ -631,16 +652,16 @@ private fun SettingSwitch(label: String, checked: Boolean, onChange: (Boolean) -
 }
 
 @Composable
-private fun LanguageDropdown(selected: String, onPick: (String) -> Unit) {
+private fun LanguageDropdown(selected: String, offered: List<com.nanote.app.translation.TranslationLanguage>, onPick: (String) -> Unit) {
     var open by remember { mutableStateOf(false) }
-    val lang = Languages.byTag(selected)
+    val lang = offered.firstOrNull { it.tag == selected } ?: Languages.byTag(selected)
     Box {
         AssistChip(
             onClick = { open = true },
             label = { Text("${lang?.englishName ?: selected} — ${lang?.nativeName ?: ""}") }
         )
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            Languages.ALL.forEach { l ->
+            offered.forEach { l ->
                 DropdownMenuItem(text = { Text("${l.englishName} — ${l.nativeName}") }, onClick = { open = false; onPick(l.tag) })
             }
         }

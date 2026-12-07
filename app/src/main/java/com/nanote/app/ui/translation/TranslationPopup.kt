@@ -23,10 +23,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.SwapHoriz
-import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.NoteAdd
+import androidx.compose.material.icons.automirrored.rounded.NoteAdd
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.CircularProgressIndicator
@@ -63,6 +63,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nanote.app.R
 import com.nanote.app.translation.Languages
 import com.nanote.app.translation.TranslationCoordinator
+import com.nanote.app.translation.TranslationLanguage
 import kotlin.math.roundToInt
 
 /**
@@ -77,6 +78,7 @@ fun TranslationPopupHost(
     val request by coordinator.popup.collectAsStateWithLifecycle()
     val state by coordinator.state.collectAsStateWithLifecycle()
     val confirmOnline by coordinator.confirmOnline.collectAsStateWithLifecycle()
+    val providerId by coordinator.currentProvider.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val tts = coordinator.tts
@@ -88,6 +90,13 @@ fun TranslationPopupHost(
         val wide = LocalConfiguration.current.screenWidthDp >= 600
         var widthDp by remember { mutableStateOf(if (wide) 420f else 340f) }
         var heightDp by remember { mutableStateOf(if (wide) 380f else 320f) }
+
+        // The user may correct the original text (e.g. OCR output) — every
+        // re-translation must use this edited value, not the raw request.
+        var originalText by remember(request) { mutableStateOf(state.original) }
+        // Offered languages are provider-honest: only what the current
+        // provider actually supports is selectable.
+        val offered = remember(providerId) { coordinator.offeredLanguages() }
 
         Dialog(
             onDismissRequest = coordinator::close,
@@ -163,22 +172,40 @@ fun TranslationPopupHost(
                         ) {
                             LanguageChip(
                                 tag = state.detectedSource ?: state.source,
-                                expanded = srcPick, onExpand = { srcPick = true },
+                                offered = offered,
+                                expanded = srcPick,
+                                onExpand = { srcPick = true },
                                 onDismiss = { srcPick = false },
-                                onPick = { srcPick = false; coordinator.retranslate(it, state.target) },
+                                onPick = {
+                                    srcPick = false
+                                    coordinator.retranslate(it, state.target, editedOriginal = originalText)
+                                },
                                 modifier = Modifier.weight(1f)
                             )
                             IconButton(
-                                onClick = coordinator::swapAndRetranslate,
+                                onClick = {
+                                    coordinator.swapAndRetranslate(
+                                        editedOriginal = originalText,
+                                        editedResult = state.translated
+                                    )
+                                },
                                 enabled = state.translated != null
                             ) {
                                 Icon(Icons.Rounded.SwapHoriz, stringResource(R.string.translation_swap))
                             }
                             LanguageChip(
                                 tag = state.target,
-                                expanded = tgtPick, onExpand = { tgtPick = true },
+                                offered = offered,
+                                expanded = tgtPick,
+                                onExpand = { tgtPick = true },
                                 onDismiss = { tgtPick = false },
-                                onPick = { tgtPick = false; coordinator.retranslate(state.detectedSource ?: state.source, it) },
+                                onPick = {
+                                    tgtPick = false
+                                    coordinator.retranslate(
+                                        state.detectedSource ?: state.source, it,
+                                        editedOriginal = originalText
+                                    )
+                                },
                                 modifier = Modifier.weight(1f)
                             )
                         }
@@ -186,14 +213,16 @@ fun TranslationPopupHost(
                         Spacer(Modifier.height(8.dp))
 
                         // ---- Original (editable, e.g. to correct OCR) ----
-                        var originalText by remember(request) { mutableStateOf(state.original) }
                         if (originalText.isNotBlank()) {
                             OutlinedTextField(
                                 value = originalText,
                                 onValueChange = { originalText = it },
                                 label = { Text(stringResource(R.string.translation_original)) },
                                 modifier = Modifier.fillMaxWidth(),
-                                textStyle = MaterialTheme.typography.bodyMedium,
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                    // Paragraph direction follows the SOURCE language.
+                                    textAlign = if (Languages.isRtl(state.detectedSource ?: state.source)) TextAlign.Right else TextAlign.Left
+                                ),
                                 minLines = 1, maxLines = 4
                             )
                             Spacer(Modifier.height(8.dp))
@@ -231,7 +260,7 @@ fun TranslationPopupHost(
                                         )
                                         if (tts.isAvailable(state.target)) {
                                             Icon(
-                                                Icons.Rounded.VolumeUp, stringResource(R.string.translation_listen),
+                                                Icons.AutoMirrored.Rounded.VolumeUp, stringResource(R.string.translation_listen),
                                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 modifier = Modifier.size(16.dp)
                                             )
@@ -239,7 +268,11 @@ fun TranslationPopupHost(
                                     }
                                     Text(
                                         state.translated!!,
-                                        style = MaterialTheme.typography.bodyLarge,
+                                        style = MaterialTheme.typography.bodyLarge.copy(
+                                            // Correct paragraph direction for Arabic/Persian/Urdu results
+                                            // even when the app UI itself is English.
+                                            textAlign = if (Languages.isRtl(state.target)) TextAlign.Right else TextAlign.Left
+                                        ),
                                         modifier = Modifier.padding(top = 2.dp)
                                     )
                                 }
@@ -259,10 +292,13 @@ fun TranslationPopupHost(
                                 }
                             }
                             ActionIcon(Icons.Rounded.Refresh, stringResource(R.string.translation_retry), enabled = !state.loading) {
-                                coordinator.retranslate(state.detectedSource ?: state.source, state.target)
+                                coordinator.retranslate(
+                                    state.detectedSource ?: state.source, state.target,
+                                    editedOriginal = originalText
+                                )
                             }
                             if (state.translated != null && tts.isAvailable(state.target)) {
-                                ActionIcon(Icons.Rounded.VolumeUp, stringResource(R.string.translation_listen)) {
+                                ActionIcon(Icons.AutoMirrored.Rounded.VolumeUp, stringResource(R.string.translation_listen)) {
                                     tts.speak(state.translated!!, state.target)
                                 }
                             }
@@ -275,7 +311,7 @@ fun TranslationPopupHost(
                                     context.startActivity(Intent.createChooser(send, null))
                                 }
                             }
-                            ActionIcon(Icons.Rounded.NoteAdd, stringResource(R.string.translation_insert_note), enabled = state.translated != null) {
+                            ActionIcon(Icons.AutoMirrored.Rounded.NoteAdd, stringResource(R.string.translation_insert_note), enabled = state.translated != null) {
                                 state.translated?.let {
                                     onInsertIntoNote(it)
                                     Toast.makeText(context, context.getString(R.string.translation_inserted), Toast.LENGTH_SHORT).show()
@@ -284,7 +320,7 @@ fun TranslationPopupHost(
                             }
                             Spacer(Modifier.weight(1f))
                             Text(
-                                state.provider,
+                                coordinator.providerDisplayName(),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -322,6 +358,7 @@ fun TranslationPopupHost(
 @Composable
 private fun LanguageChip(
     tag: String,
+    offered: List<TranslationLanguage>,
     expanded: Boolean,
     onExpand: () -> Unit,
     onDismiss: () -> Unit,
@@ -352,7 +389,7 @@ private fun LanguageChip(
             }
         }
         DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
-            Languages.ALL.forEach { lang ->
+            offered.forEach { lang ->
                 DropdownMenuItem(
                     text = { Text("${lang.englishName} — ${lang.nativeName}") },
                     onClick = { onPick(lang.tag) }

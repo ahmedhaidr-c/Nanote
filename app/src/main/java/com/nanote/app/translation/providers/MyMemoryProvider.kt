@@ -71,33 +71,64 @@ class MyMemoryProvider @Inject constructor() : TranslationProvider {
     override suspend fun isConfigured(): Boolean = true
 
     override suspend fun translate(text: String, source: String, target: String): TranslationOutcome {
-        if (text.length > 500) {
-            return TranslationOutcome.Failure("Text too long for the free MyMemory quota (max 500 chars) — split it or pick another provider")
+        if (text.isBlank()) return TranslationOutcome.Failure("Nothing to translate")
+        // The free API accepts max 500 chars per request — long selections are
+        // chunked on sentence/word boundaries and translated sequentially.
+        val chunks = chunk(text, maxLen = 450, maxChunks = 10)
+        if (chunks == null) {
+            return TranslationOutcome.Failure(
+                "Text too long for the free MyMemory quota (about 4 500 characters per request) — use an online provider with higher limits"
+            )
         }
         val src = if (source == "auto") "autodetect" else source
         val email = MyMemoryEmail.value
-        val url = buildString {
-            append("https://api.mymemory.translated.net/get?q=")
-            append(Http.encode(text))
-            append("&langpair=").append(src).append("|").append(target)
-            if (email.isNotBlank()) append("&de=").append(Http.encode(email))
-        }
-        return try {
-            val (code, body) = Http.get(url)
-            if (code != 200) return TranslationOutcome.Failure("MyMemory error HTTP $code")
-            val obj = Json.parseToJsonElement(body).jsonObject
-            val status = obj["responseStatus"]?.jsonPrimitive?.content
-            if (status != null && status != "200") {
-                return TranslationOutcome.Failure("MyMemory refused the request (status $status) — the free daily quota may be exhausted")
+        val results = ArrayList<String>(chunks.size)
+        for (chunkText in chunks) {
+            val url = buildString {
+                append("https://api.mymemory.translated.net/get?q=")
+                append(Http.encode(chunkText))
+                append("&langpair=").append(src).append("|").append(target)
+                if (email.isNotBlank()) append("&de=").append(Http.encode(email))
             }
-            val translated = obj["responseData"]?.jsonObject?.get("translatedText")?.jsonPrimitive?.content
-            if (translated.isNullOrBlank()) TranslationOutcome.Failure("MyMemory returned no translation")
-            else TranslationOutcome.Success(translated)
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            TranslationOutcome.Failure(noNetworkOrMessage(e), TranslationOutcome.Cause.NO_NETWORK)
+            val translated: String?
+            try {
+                val (code, body) = Http.get(url)
+                if (code != 200) return TranslationOutcome.Failure("MyMemory error HTTP $code")
+                val obj = Json.parseToJsonElement(body).jsonObject
+                val status = obj["responseStatus"]?.jsonPrimitive?.content
+                if (status != null && status != "200") {
+                    return TranslationOutcome.Failure(
+                        "MyMemory refused the request (status $status) — the free daily quota may be exhausted"
+                    )
+                }
+                translated = obj["responseData"]?.jsonObject?.get("translatedText")?.jsonPrimitive?.content
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                return TranslationOutcome.Failure(noNetworkOrMessage(e), TranslationOutcome.Cause.NO_NETWORK)
+            }
+            if (translated.isNullOrBlank()) return TranslationOutcome.Failure("MyMemory returned no translation")
+            results.add(translated)
         }
+        return TranslationOutcome.Success(results.joinToString(" "))
+    }
+
+    /** Splits [text] into <=[maxLen] pieces at sentence/word boundaries; null if too long. */
+    private fun chunk(text: String, maxLen: Int, maxChunks: Int): List<String>? {
+        if (text.length <= maxLen) return listOf(text)
+        val pieces = ArrayList<String>()
+        var remaining = text
+        while (remaining.isNotEmpty()) {
+            if (remaining.length <= maxLen) { pieces.add(remaining); break }
+            val window = remaining.substring(0, maxLen)
+            val cut = window.lastIndexOfAny(charArrayOf('.', '!', '?', '،', '۔', '\n'))
+                .takeIf { it > maxLen / 3 } ?: window.lastIndexOf(' ').takeIf { it > 0 }
+                ?: (maxLen - 1)
+            pieces.add(remaining.substring(0, cut + 1).trim())
+            remaining = remaining.substring(cut + 1).trim()
+            if (pieces.size >= maxChunks && remaining.isNotEmpty()) return null
+        }
+        return pieces
     }
 }
 

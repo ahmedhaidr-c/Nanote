@@ -26,7 +26,13 @@ object LocaleController {
     /** Wraps the given base context with the stored locale (no-op for SYSTEM). */
     fun apply(base: Context): Context {
         val tag = persisted(base)
-        if (tag == "SYSTEM") return base
+        if (tag == "SYSTEM") {
+            // Reset the JVM default (an earlier forced locale must not leak into
+            // libraries that read Locale.getDefault after switching back).
+            val system = base.resources.configuration.locales[0]
+            Locale.setDefault(system)
+            return base
+        }
         val locale = Locale.forLanguageTag(tag)
         Locale.setDefault(locale)
         val config = Configuration(base.resources.configuration)

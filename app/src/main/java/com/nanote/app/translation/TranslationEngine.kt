@@ -223,13 +223,26 @@ class TranslationEngine @Inject constructor(
                 return
             }
 
-            // 3. Medical pre-processing.
+            // 3. Pre-processing: protect medical tokens and personal-dictionary
+            //    terms with placeholders so they survive the provider untouched.
             var toTranslate = text
             var placeholders: Map<String, String> = emptyMap()
             if (settings.medicalMode) {
-                val (protected, ph) = protectMedical(text)
-                toTranslate = protected
+                val (protectedText, ph) = protectMedical(text)
+                toTranslate = protectedText
                 placeholders = ph
+            }
+            var phIndex = placeholders.size
+            val glossary = LinkedHashMap<String, String>()
+            dictionary.forEach { entry ->
+                if (entry.term.isBlank() || entry.translation.isBlank()) return@forEach
+                val regex = Regex("(?<![\\p{L}])${Regex.escape(entry.term)}(?![\\p{L}])", RegexOption.IGNORE_CASE)
+                if (regex.containsMatchIn(toTranslate)) {
+                    val ph = "⟦D$phIndex⟧"
+                    toTranslate = regex.replace(toTranslate, ph)
+                    placeholders = placeholders + (ph to entry.translation)
+                    glossary[entry.term] = entry.translation
+                }
             }
 
             // 4. Provider call.
@@ -237,9 +250,15 @@ class TranslationEngine @Inject constructor(
             when (outcome) {
                 is TranslationOutcome.Success -> {
                     var translated = outcome.text
-                    // 5. Post-process: restore protected tokens, apply dictionary preferences.
+                    // 5. Post-process: restore protected tokens with the
+                    //    preferred forms (medical tokens as-is, dictionary terms
+                    //    with the user's preferred translations).
                     if (placeholders.isNotEmpty()) translated = restoreProtected(translated, placeholders)
-                    translated = applyDictionary(translated, dictionary, settings)
+                    // Medical mode: show the original term beside its
+                    // translation ("Hypertension — ارتفاع ضغط الدم").
+                    if (settings.medicalMode && settings.showOriginalTerms && glossary.isNotEmpty()) {
+                        translated += "\n\n" + glossary.entries.joinToString("\n") { "${it.key} — ${it.value}" }
+                    }
                     cacheMutex.withLock { cache[cacheKey] = translated }
                     onState(state.copy(translated = translated, loading = false))
                     recordHistory(settings, text, translated, detected, target, providerId)
@@ -251,23 +270,6 @@ class TranslationEngine @Inject constructor(
         } finally {
             jobMutex.withLock { if (runningJob === job) runningJob = null }
         }
-    }
-
-    /** Replace terms with the user's preferred translations where applicable. */
-    private fun applyDictionary(
-        translated: String,
-        dictionary: List<DictionaryEntry>,
-        settings: TranslationSettings
-    ): String {
-        if (dictionary.isEmpty()) return translated
-        var out = translated
-        dictionary.forEach { entry ->
-            if (entry.translation.isBlank() || entry.term.isBlank()) return@forEach
-            // The provider may translate the term differently; force the preferred form.
-            val regex = Regex("(?<![\\p{L}])${Regex.escape(entry.term)}(?![\\p{L}])", RegexOption.IGNORE_CASE)
-            out = regex.replace(out, entry.translation)
-        }
-        return out
     }
 
     private suspend fun recordHistory(

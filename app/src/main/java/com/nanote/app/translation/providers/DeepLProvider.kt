@@ -39,8 +39,10 @@ class DeepLProvider @Inject constructor(
             if (source != "auto") append("&source_lang=").append(Http.encode(source.uppercase()))
         }
         return try {
+            // Auth goes in the Authorization header (auth_key query param removed —
+            // an empty "?auth_key=" could be rejected by the API).
             val (code, resp) = Http.post(
-                "$host/v2/translate?auth_key=", body, "application/x-www-form-urlencoded",
+                "$host/v2/translate", body, "application/x-www-form-urlencoded",
                 headers = mapOf("Authorization" to "DeepL-AuthKey $key")
             )
             when {

@@ -30,15 +30,18 @@ class MlKitProvider @Inject constructor(
     override val requiresApiKey = false
 
     /** ML Kit needs Play Services; without it the provider reports not configured. */
-    override suspend fun isConfigured(): Boolean = runCatching {
-        Translation.getClient(
-            TranslatorOptions.Builder()
-                .setSourceLanguage(TranslateLanguage.ENGLISH)
-                .setTargetLanguage(TranslateLanguage.ARABIC)
-                .build()
-        )
-        true
-    }.getOrDefault(false)
+    override suspend fun isConfigured(): Boolean {
+        // Opening a throw-away client is the cheap capability probe; it is
+        // always closed again (no dangling native resources).
+        return runCatching {
+            Translation.getClient(
+                TranslatorOptions.Builder()
+                    .setSourceLanguage(TranslateLanguage.ENGLISH)
+                    .setTargetLanguage(TranslateLanguage.ARABIC)
+                    .build()
+            ).use { true }
+        }.getOrDefault(false)
+    }
 
     override suspend fun translate(text: String, source: String, target: String): TranslationOutcome {
         val srcTag = if (source == "auto") "en" else source
