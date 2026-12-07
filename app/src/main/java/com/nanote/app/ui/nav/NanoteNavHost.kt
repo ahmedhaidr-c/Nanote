@@ -9,11 +9,17 @@ import androidx.navigation.navArgument
 import com.nanote.app.ui.editor.EditorScreen
 import com.nanote.app.ui.library.LibraryScreen
 import com.nanote.app.ui.settings.SettingsScreen
+import com.nanote.app.ui.translation.DictionaryScreen
+import com.nanote.app.ui.translation.TranslationHistoryScreen
+import com.nanote.app.ui.translation.TranslationSettingsScreen
 
 object Routes {
     const val LIBRARY = "library"
     const val EDITOR = "editor/{notebookId}"
     const val SETTINGS = "settings"
+    const val TRANSLATION_SETTINGS = "translation_settings"
+    const val TRANSLATION_HISTORY = "translation_history"
+    const val TRANSLATION_DICTIONARY = "translation_dictionary"
     fun editor(id: String) = "editor/$id"
 }
 
@@ -39,7 +45,23 @@ fun NanoteApp() {
             )
         }
         composable(Routes.SETTINGS) {
-            SettingsScreen(onBack = { nav.popBackStack() })
+            SettingsScreen(
+                onBack = { nav.popBackStack() },
+                onOpenTranslationSettings = { nav.navigate(Routes.TRANSLATION_SETTINGS) }
+            )
+        }
+        composable(Routes.TRANSLATION_SETTINGS) {
+            TranslationSettingsScreen(
+                onBack = { nav.popBackStack() },
+                onOpenHistory = { nav.navigate(Routes.TRANSLATION_HISTORY) },
+                onOpenDictionary = { nav.navigate(Routes.TRANSLATION_DICTIONARY) }
+            )
+        }
+        composable(Routes.TRANSLATION_HISTORY) {
+            TranslationHistoryScreen(onBack = { nav.popBackStack() })
+        }
+        composable(Routes.TRANSLATION_DICTIONARY) {
+            DictionaryScreen(onBack = { nav.popBackStack() })
         }
     }
 }

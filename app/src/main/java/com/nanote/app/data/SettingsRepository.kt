@@ -27,6 +27,9 @@ enum class ThemeMode { SYSTEM, LIGHT, DARK }
 /** Accent colour of the interface (blue by default). */
 enum class AccentColor { BLUE, TEAL, VIOLET }
 
+/** App display language: follow the system, or force English / Arabic. */
+object AppLanguage { const val SYSTEM = "SYSTEM"; const val ENGLISH = "en"; const val ARABIC = "ar" }
+
 data class AppSettings(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val dynamicColors: Boolean = false,
@@ -39,7 +42,9 @@ data class AppSettings(
     /** True once the brand introduction has been played (first launch). */
     val introSeen: Boolean = false,
     /** User preference: reduce / disable interface animations. */
-    val reduceMotion: Boolean = false
+    val reduceMotion: Boolean = false,
+    /** Display language: SYSTEM | en | ar (see [AppLanguage]). */
+    val appLanguage: String = AppLanguage.SYSTEM
 )
 
 /** Persisted per-tool editor configuration (pen/highlighter/eraser/shapes + presets). */
@@ -132,8 +137,8 @@ data class EditorPrefs(
     val transition: String = "SLIDE",
     /** Duration of the page transition (ms). */
     val transitionMs: Int = 240,
-    /** Show the quick page navigation bar. */
-    val quickNav: Boolean = true,
+    /** Show the quick page navigation bar (off by default — opt-in). */
+    val quickNav: Boolean = false,
     /** Inertia scrolling after a fast swipe. */
     val flingEnabled: Boolean = true
 )
@@ -217,6 +222,8 @@ class SettingsRepository @Inject constructor(
         val DEFAULT_TEMPLATE = stringPreferencesKey("default_template")
         val INTRO_SEEN = booleanPreferencesKey("intro_seen")
         val REDUCE_MOTION = booleanPreferencesKey("reduce_motion")
+        val APP_LANGUAGE = stringPreferencesKey("app_language")
+        val EDITOR_PREFS_V2 = booleanPreferencesKey("editor_prefs_v2")
         val TOOL_SETTINGS = stringPreferencesKey("tool_settings_json")
         val EDITOR_PREFS = stringPreferencesKey("editor_prefs_json")
         val STYLUS_SETTINGS = stringPreferencesKey("stylus_settings_json")
@@ -236,7 +243,8 @@ class SettingsRepository @Inject constructor(
             accent = p[Keys.ACCENT]?.let { runCatching { AccentColor.valueOf(it) }.getOrNull() } ?: AccentColor.BLUE,
             defaultTemplate = p[Keys.DEFAULT_TEMPLATE] ?: "LINED",
             introSeen = p[Keys.INTRO_SEEN] ?: false,
-            reduceMotion = p[Keys.REDUCE_MOTION] ?: false
+            reduceMotion = p[Keys.REDUCE_MOTION] ?: false,
+            appLanguage = p[Keys.APP_LANGUAGE] ?: AppLanguage.SYSTEM
         )
     }
 
@@ -296,6 +304,29 @@ class SettingsRepository @Inject constructor(
 
     suspend fun setReduceMotion(value: Boolean) {
         context.dataStore.edit { it[Keys.REDUCE_MOTION] = value }
+    }
+
+    suspend fun setAppLanguage(value: String) {
+        context.dataStore.edit { it[Keys.APP_LANGUAGE] = value }
+        // Mirror into a synchronous preference so the locale can be applied
+        // before DataStore is ready on the next cold start (attachBaseContext).
+        com.nanote.app.util.LocaleController.persist(context, value)
+    }
+
+    /**
+     * One-time migration: the quick page bar becomes opt-in. Users upgrading
+     * from older versions (where it was stored as visible) get it turned off
+     * once; re-enabling it afterwards is respected.
+     */
+    suspend fun migrateEditorPrefs() {
+        context.dataStore.edit { p ->
+            if (p[Keys.EDITOR_PREFS_V2] == true) return@edit
+            val raw = p[Keys.EDITOR_PREFS]
+            val cur = if (raw.isNullOrBlank()) EditorPrefs()
+            else runCatching { json.decodeFromString<EditorPrefs>(raw) }.getOrDefault(EditorPrefs())
+            p[Keys.EDITOR_PREFS] = json.encodeToString(cur.copy(quickNav = false))
+            p[Keys.EDITOR_PREFS_V2] = true
+        }
     }
 
     suspend fun setDefaultTemplate(name: String) {

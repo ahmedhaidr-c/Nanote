@@ -28,7 +28,12 @@ writing apps like Notewise.
   imported PDFs), export pages as PNG, or save to any location.
 - **Autosave** — every stroke is persisted automatically.
 - **Dark mode + Material You** — full dynamic color support on Android 12+.
-- **Bilingual** — English and Arabic interface.
+- **Bilingual** — English and Arabic interface with an in-app language switcher.
+- **Translation engine** — select any text (typed, PDF, OCR or recognized
+  handwriting) and translate it in a floating window: fully on-device via
+  ML Kit (offline language packs) or via MyMemory / LibreTranslate / DeepL /
+  Microsoft Translator. Medical terminology mode, personal dictionary and an
+  optional local history included.
 
 ## PDF engine strategy (why it is stable)
 
@@ -124,6 +129,65 @@ MIT
 - Long-press context menu: open / rename / duplicate / move to folder /
   favorite / share as PDF / delete.
 - Redesigned empty states with call-to-action buttons.
+
+---
+
+## v2.0.0 — Translation Engine, Arabic Language, Library Cleanup
+
+### NaNote Translation Engine (new)
+- **Multi-provider engine** behind one unified provider contract: fully
+  **on-device ML Kit** translation (offline language packs, text never leaves
+  the device), **MyMemory** (free keyless quota via the official API),
+  **LibreTranslate** (any instance URL + optional key), **DeepL** and
+  **Microsoft Translator** (user API keys stored encrypted on the device —
+  never in the app code or repository).
+- **Select & Translate**: the Translate action in every selection context bar
+  (text boxes, PDF text selection, lasso selections) now opens the in-app
+  floating window instead of an external app.
+- **Floating translation window** above the document: original + translation,
+  source/target language pickers with swap, copy, re-translate, listen
+  (device TTS when available), share, and **insert into the note as an
+  editable text box**. Draggable everywhere, resizable on tablets.
+- **Handwriting translation**: lasso handwriting is first recognized by the
+  on-device OCR engine, the recognized text appears editable in the window,
+  then translates.
+- **Auto language detection** (on-device identification with a script-ratio
+  fallback) across 15 languages: Arabic, English, French, German, Spanish,
+  Italian, Portuguese, Turkish, Persian, Russian, Chinese, Japanese, Korean,
+  Hindi, Urdu. Languages are only offered for providers that actually support
+  them (e.g. DeepL never offers Turkish/Persian/Hindi/Urdu).
+- **Medical & scientific mode**: drug names, doses, units and ~35 common
+  medical abbreviations (mg, BP, MI, CHF…) are protected from being mangled,
+  and personal-dictionary terms are forced to the user's preferred
+  translations. Clearly disclaimed as not clinically validated.
+- **Personal dictionary** with add/edit/delete, import (`term = translation |
+  note`) and export.
+- **Translation history** (optional, privacy-respecting): search, copy,
+  favourites, delete single/clear all.
+- **Offline packs manager**: download/delete on-device language packs
+  (~30 MB each) with status per language; works fully offline afterwards.
+- **Privacy gate**: text is never sent to an online provider without an
+  explicit confirmation; on-device translation is clearly labelled.
+
+### Arabic language
+- **In-app language switcher** (System / English / العربية) in Settings —
+  applies instantly and correctly to every screen, including RTL layout
+  mirroring; the choice also registers with Android 13+ per-app language
+  settings (`localeConfig`).
+- Full Arabic translation audit: 440+ strings reviewed, stylus profile names
+  localized, no hardcoded UI text left.
+
+### Changed
+- **Quick page bar is now off by default** (opt-in from Navigation settings);
+  upgrading users get it turned off once so the choice is deliberate.
+- **Folders and PDF documents tabs removed** from the library navigation bar
+  and rail — folders are still fully usable from the Home shelf and
+  breadcrumbs, and PDFs keep appearing everywhere with their badge (nothing
+  was deleted; only the tab entries are gone).
+- The editor "Translate" action no longer leaves the app.
+
+### Fixed
+- Library never restores into a removed tab after process death.
 
 ---
 

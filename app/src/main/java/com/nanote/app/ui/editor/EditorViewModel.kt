@@ -213,6 +213,7 @@ class EditorViewModel @Inject constructor(
     private val ocrEngine: OcrEngine,
     private val settingsRepo: SettingsRepository,
     private val clipboard: EditorClipboard,
+    val translation: com.nanote.app.translation.TranslationCoordinator,
     savedStateHandle: SavedStateHandle
 ) : ViewModel() {
 
@@ -1593,6 +1594,43 @@ class EditorViewModel @Inject constructor(
     fun anySelectedText(): String {
         textSelection.value?.let { return it.selectedText }
         return selectedElementsText()
+    }
+
+    /**
+     * Opens the in-app translation popup for the current selection. Handwriting
+     * (strokes without a text element) is first recognized with the on-device
+     * OCR engine — the recognized text stays editable in the popup.
+     */
+    fun translateSelection() {
+        viewModelScope.launch {
+            val direct = anySelectedText()
+            if (direct.isNotBlank()) {
+                translation.request(direct)
+                return@launch
+            }
+            // No text element: selection is handwriting → recognize it first.
+            if (handwritingRecognitionAvailable()) {
+                val recognized = recognizeSelectionHandwriting()
+                if (recognized.isNullOrBlank()) {
+                    translation.showError("No handwriting recognized in the selection — try selecting larger handwriting")
+                } else {
+                    translation.request(recognized)
+                }
+            } else {
+                translation.showError("Handwriting recognition is not available on this device (no Google Play services)")
+            }
+        }
+    }
+
+    /** Inserts a translation into the current page as a new editable text box. */
+    fun insertTranslationIntoNote(text: String) {
+        if (text.isBlank()) return
+        val s = _state.value
+        val pageId = s.selectedPageId ?: s.pages.firstOrNull()?.id ?: return
+        val page = s.pages.firstOrNull { it.id == pageId }
+        val size = 16f
+        val width = ((page?.width ?: 595f) * 0.6f).coerceAtLeast(120f)
+        addText(pageId, 24f, 24f, text, 0xFF1F2937, size, width)
     }
 
     fun runOcr(pageId: String) {

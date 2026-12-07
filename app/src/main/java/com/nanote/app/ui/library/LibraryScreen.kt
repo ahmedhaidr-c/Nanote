@@ -158,6 +158,8 @@ fun LibraryScreen(
     }
 
     var tab by rememberSaveable { mutableStateOf(LibraryTab.HOME) }
+        // FOLDERS / PDFS tabs were removed from the bar: never restore into them.
+        if (tab == TabFolders || tab == TabPdfs) tab = LibraryTab.HOME
     // Multi-selection of notebooks (ids); empty = normal mode.
     var selectedIds by rememberSaveable { mutableStateOf(setOf<String>()) }
     var moveSelectionOpen by remember { mutableStateOf(false) }
@@ -293,7 +295,6 @@ fun LibraryScreen(
                 tonalElevation = 3.dp
             ) {
                 NavItem(Icons.Rounded.Home, stringResource(R.string.nav_home), tab == TabHome) { switchTab(TabHome) }
-                NavItem(Icons.Rounded.Folder, stringResource(R.string.nav_folders), tab == TabFolders) { switchTab(TabFolders) }
                 NavItem(Icons.Rounded.History, stringResource(R.string.nav_recent), tab == TabRecent) { switchTab(TabRecent) }
                 NavItem(Icons.Rounded.Star, stringResource(R.string.nav_favorites), tab == TabFavorites) { switchTab(TabFavorites) }
                 NavItem(Icons.Rounded.DeleteOutline, stringResource(R.string.nav_bin), tab == TabBin) { switchTab(TabBin) }
@@ -309,8 +310,6 @@ fun LibraryScreen(
                 RailItem(Icons.Rounded.Home, stringResource(R.string.nav_home), tab == TabHome) { switchTab(TabHome) }
                 RailItem(Icons.Rounded.History, stringResource(R.string.nav_recent), tab == TabRecent) { switchTab(TabRecent) }
                 RailItem(Icons.Rounded.Star, stringResource(R.string.nav_favorites), tab == TabFavorites) { switchTab(TabFavorites) }
-                RailItem(Icons.Rounded.Folder, stringResource(R.string.nav_folders), tab == TabFolders) { switchTab(TabFolders) }
-                RailItem(Icons.Rounded.PictureAsPdf, stringResource(R.string.nav_pdfs), tab == TabPdfs) { switchTab(TabPdfs) }
                 RailItem(Icons.Rounded.DeleteOutline, stringResource(R.string.nav_bin), tab == TabBin) { switchTab(TabBin) }
             }
         }

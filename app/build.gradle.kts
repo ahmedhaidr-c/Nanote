@@ -25,8 +25,8 @@ android {
         applicationId = "com.nanote.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 14
-        versionName = "1.9.1"
+        versionCode = 15
+        versionName = "2.0.0"
     }
 
     signingConfigs {
@@ -126,4 +126,13 @@ dependencies {
     // OCR for scanned PDFs — thin Google Play Services wrapper; the model is
     // downloaded on demand the first time the user runs OCR (Latin scripts).
     implementation("com.google.android.gms:play-services-mlkit-text-recognition:19.0.2")
+
+    // NaNote Translation Engine — on-device offline translation (language packs
+    // downloaded on demand) + on-device language identification.
+    implementation("com.google.mlkit:translate:17.0.3")
+    implementation("com.google.mlkit:language-id:17.0.6")
+    // Encrypted storage for user-entered provider API keys (with plain-prefs fallback).
+    implementation("androidx.security:security-crypto:1.1.0-alpha06")
+    // kotlinx-coroutines await() for Play-services Tasks (ML Kit).
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.9.0")
 }

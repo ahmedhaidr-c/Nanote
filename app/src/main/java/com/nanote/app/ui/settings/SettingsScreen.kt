@@ -27,6 +27,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -127,6 +128,7 @@ class SettingsEditorViewModel @Inject constructor(
 @Composable
 fun SettingsScreen(
     onBack: () -> Unit,
+    onOpenTranslationSettings: () -> Unit = {},
     sharedSettings: SettingsViewModel = hiltViewModel(),
     vm: SettingsEditorViewModel = hiltViewModel()
 ) {
@@ -158,6 +160,44 @@ fun SettingsScreen(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp)
         ) {
+            // ---- App language (English / Arabic / system) ----
+            Text(
+                stringResource(R.string.language),
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(vertical = 12.dp)
+            )
+            val activity = androidx.compose.ui.platform.LocalContext.current as? android.app.Activity
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = settings.appLanguage == com.nanote.app.data.AppLanguage.SYSTEM,
+                    onClick = {
+                        com.nanote.app.util.LocaleController.persist(context, com.nanote.app.data.AppLanguage.SYSTEM)
+                        sharedSettings.setAppLanguage(com.nanote.app.data.AppLanguage.SYSTEM)
+                        activity?.let { com.nanote.app.util.LocaleController.languageChanged(it) }
+                    },
+                    label = { Text(stringResource(R.string.language_system)) }
+                )
+                FilterChip(
+                    selected = settings.appLanguage == com.nanote.app.data.AppLanguage.ENGLISH,
+                    onClick = {
+                        com.nanote.app.util.LocaleController.persist(context, com.nanote.app.data.AppLanguage.ENGLISH)
+                        sharedSettings.setAppLanguage(com.nanote.app.data.AppLanguage.ENGLISH)
+                        activity?.let { com.nanote.app.util.LocaleController.languageChanged(it) }
+                    },
+                    label = { Text("English") }
+                )
+                FilterChip(
+                    selected = settings.appLanguage == com.nanote.app.data.AppLanguage.ARABIC,
+                    onClick = {
+                        com.nanote.app.util.LocaleController.persist(context, com.nanote.app.data.AppLanguage.ARABIC)
+                        sharedSettings.setAppLanguage(com.nanote.app.data.AppLanguage.ARABIC)
+                        activity?.let { com.nanote.app.util.LocaleController.languageChanged(it) }
+                    },
+                    label = { Text("العربية") }
+                )
+            }
+            HorizontalDivider(Modifier.padding(vertical = 8.dp))
             Text(
                 stringResource(R.string.appearance),
                 style = MaterialTheme.typography.titleMedium,
@@ -351,6 +391,25 @@ fun SettingsScreen(
             }
             HorizontalDivider(Modifier.padding(vertical = 8.dp))
 
+            // ---- Translation engine ----
+            Text(
+                stringResource(R.string.translation_settings),
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(vertical = 12.dp)
+            )
+            Text(
+                stringResource(R.string.translation_settings_desc),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            OutlinedButton(onClick = onOpenTranslationSettings, modifier = Modifier.padding(top = 8.dp)) {
+                Icon(Icons.Rounded.Translate, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(stringResource(R.string.translation_open_settings))
+            }
+            HorizontalDivider(Modifier.padding(vertical = 8.dp))
+
             // ---- Navigation & transitions ----
             Text(
                 stringResource(R.string.nav_settings_title),
@@ -409,7 +468,14 @@ fun SettingsScreen(
             Text(stringResource(R.string.stylus_profile), style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(top = 8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
                 com.nanote.app.data.StylusSettings.PROFILES.forEach { (name, _) ->
-                    FilterChip(selected = stylus.profile == name, onClick = { vm.applyProfile(name) }, label = { Text(name) })
+                    val labelRes = when (name) {
+                        "WRITING" -> R.string.profile_writing
+                        "DRAWING" -> R.string.profile_drawing
+                        "STUDY" -> R.string.profile_study
+                        "PRESENTATION" -> R.string.profile_presentation
+                        else -> R.string.profile_custom
+                    }
+                    FilterChip(selected = stylus.profile == name, onClick = { vm.applyProfile(name) }, label = { Text(stringResource(labelRes)) })
                 }
                 if (stylus.profile == "CUSTOM") {
                     FilterChip(selected = true, onClick = {}, label = { Text(stringResource(R.string.profile_custom)) })

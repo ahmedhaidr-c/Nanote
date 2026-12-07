@@ -411,4 +411,68 @@
     <string name="shape_fill_desc">Opaque outline, translucent interior</string>
     <string name="shape_fill_color">Fill colour</string>
     <string name="shape_fill_opacity">Fill opacity</string>
+
+    <!-- ==== Language ==== -->
+    <string name="language">App language</string>
+    <string name="language_system">System</string>
+
+    <!-- ==== Translation engine ==== -->
+    <string name="translation_title">Translation</string>
+    <string name="translation_online_notice">This translation will be sent to an online service. On-device translation keeps your text on this device.</string>
+    <string name="translation_send">Send</string>
+    <string name="translation_swap">Swap languages</string>
+    <string name="translation_original">Original text</string>
+    <string name="translation_translating">Translating…</string>
+    <string name="translation_auto">Detect language</string>
+    <string name="translation_listen">Listen</string>
+    <string name="translation_retry">Translate again</string>
+    <string name="translation_insert_note">Insert into note</string>
+    <string name="translation_inserted">Translation inserted into the note</string>
+    <string name="translation_resize">Resize window</string>
+    <string name="translation_settings">Translation settings</string>
+    <string name="translation_settings_desc">Translate selected text, handwriting (after recognition) and PDF text — on-device or with your preferred provider.</string>
+    <string name="translation_open_settings">Open translation settings</string>
+    <string name="translation_provider">Translation provider</string>
+    <string name="translation_online">Online</string>
+    <string name="translation_offline">On-device</string>
+    <string name="translation_api_key_required">API key required</string>
+    <string name="translation_not_configured">Not configured</string>
+    <string name="translation_default_target">Default target language</string>
+    <string name="translation_auto_detect">Detect source language automatically</string>
+    <string name="translation_medical_mode">Medical &amp; scientific translation</string>
+    <string name="translation_medical_desc">Keeps medical terminology, drug names, doses and abbreviations intact.</string>
+    <string name="translation_medical_enable">Enable medical mode</string>
+    <string name="translation_medical_show_terms">Show the original term beside the translation</string>
+    <string name="translation_medical_disclaimer">Translations are not clinically validated — always verify against the original text.</string>
+    <string name="translation_privacy">Privacy &amp; history</string>
+    <string name="translation_confirm_online">Ask before sending text to an online service</string>
+    <string name="translation_save_history">Keep a translation history on this device</string>
+    <string name="translation_privacy_note">Your text is only sent to a provider when you choose an online provider. API keys are stored encrypted on this device and never in the app code.</string>
+    <string name="translation_history">Translation history</string>
+    <string name="translation_dictionary">Personal dictionary</string>
+    <string name="translation_credentials">Provider credentials</string>
+    <string name="translation_deepl_key">DeepL API key (free keys end with :fx)</string>
+    <string name="translation_microsoft_key">Microsoft Translator key</string>
+    <string name="translation_microsoft_region">Azure region (optional, e.g. westeurope)</string>
+    <string name="translation_libre_url">LibreTranslate instance URL</string>
+    <string name="translation_mymemory_email">MyMemory contact e-mail (optional, raises the free quota)</string>
+    <string name="translation_offline_packs">Offline language packs</string>
+    <string name="translation_offline_packs_desc">Download language packs (~30 MB each) to translate without internet. After download everything runs on this device.</string>
+    <string name="translation_pack_failed">Download failed — check your connection</string>
+    <string name="translation_pack_delete">Installed</string>
+    <string name="translation_pack_download">Download</string>
+    <string name="translation_search_history">Search history</string>
+    <string name="translation_clear_all">Clear history</string>
+    <string name="translation_favorite">Favourite</string>
+    <string name="translation_export">Export</string>
+    <string name="translation_import">Import</string>
+    <string name="translation_term">Term</string>
+    <string name="translation_translation">Translation</string>
+    <string name="translation_note">Note (optional)</string>
+    <string name="translation_import_hint">One entry per line: term = translation | optional note</string>
+    <string name="translation_save_key">Save key</string>
+    <string name="profile_writing">Writing</string>
+    <string name="profile_drawing">Drawing</string>
+    <string name="profile_study">Study</string>
+    <string name="profile_presentation">Presentation</string>
 </resources>

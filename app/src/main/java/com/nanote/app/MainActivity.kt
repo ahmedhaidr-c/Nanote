@@ -39,6 +39,11 @@ class SettingsViewModel @Inject constructor(
     /** Raw flow: emits only real stored values (no placeholder), used for the intro flag. */
     val settingsLoaded = settingsRepository.settings
 
+    init {
+        // One-time settings upgrades (quick page bar becomes opt-in, etc.).
+        viewModelScope.launch { settingsRepository.migrateEditorPrefs() }
+    }
+
     /** Quick light / dark switch used by the library header. */
     fun setThemeMode(mode: com.nanote.app.data.ThemeMode) {
         viewModelScope.launch { settingsRepository.setThemeMode(mode) }
@@ -47,10 +52,20 @@ class SettingsViewModel @Inject constructor(
     fun setIntroSeen(value: Boolean) {
         viewModelScope.launch { settingsRepository.setIntroSeen(value) }
     }
+
+    fun setAppLanguage(value: String) {
+        viewModelScope.launch { settingsRepository.setAppLanguage(value) }
+    }
 }
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
+
+    // Apply the user-chosen app language (English / Arabic / system) before
+    // anything inflates so every string resource resolves correctly.
+    override fun attachBaseContext(newBase: android.content.Context) {
+        super.attachBaseContext(com.nanote.app.util.LocaleController.apply(newBase))
+    }
 
     // Passive stylus observer (barrel buttons / tilt / hover) — never consumes events.
     override fun dispatchTouchEvent(ev: android.view.MotionEvent?): Boolean {

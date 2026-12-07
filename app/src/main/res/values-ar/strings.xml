@@ -411,4 +411,68 @@
     <string name="shape_fill_desc">حدود عادية وداخل شفاف</string>
     <string name="shape_fill_color">لون التعبئة</string>
     <string name="shape_fill_opacity">شفافية التعبئة</string>
+
+    <!-- ==== اللغة ==== -->
+    <string name="language">لغة التطبيق</string>
+    <string name="language_system">لغة النظام</string>
+
+    <!-- ==== محرك الترجمة ==== -->
+    <string name="translation_title">الترجمة</string>
+    <string name="translation_online_notice">سيتم إرسال هذا النص إلى خدمة ترجمة عبر الإنترنت. الترجمة على الجهاز تُبقي نصك على هذا الجهاز.</string>
+    <string name="translation_send">إرسال</string>
+    <string name="translation_swap">تبديل اللغتين</string>
+    <string name="translation_original">النص الأصلي</string>
+    <string name="translation_translating">جارٍ الترجمة…</string>
+    <string name="translation_auto">اكتشاف اللغة</string>
+    <string name="translation_listen">استماع</string>
+    <string name="translation_retry">إعادة الترجمة</string>
+    <string name="translation_insert_note">إدراج في الملاحظة</string>
+    <string name="translation_inserted">تمت إضافة الترجمة إلى الملاحظة</string>
+    <string name="translation_resize">تغيير حجم النافذة</string>
+    <string name="translation_settings">إعدادات الترجمة</string>
+    <string name="translation_settings_desc">ترجم النص المحدد والكتابة اليدوية (بعد التعرف عليها) ونصوص PDF — على الجهاز أو عبر مزودك المفضل.</string>
+    <string name="translation_open_settings">فتح إعدادات الترجمة</string>
+    <string name="translation_provider">مزود الترجمة</string>
+    <string name="translation_online">عبر الإنترنت</string>
+    <string name="translation_offline">على الجهاز</string>
+    <string name="translation_api_key_required">يتطلب مفتاح API</string>
+    <string name="translation_not_configured">غير مُهيأ</string>
+    <string name="translation_default_target">اللغة المستهدفة الافتراضية</string>
+    <string name="translation_auto_detect">اكتشاف لغة المصدر تلقائياً</string>
+    <string name="translation_medical_mode">الترجمة الطبية والعلمية</string>
+    <string name="translation_medical_desc">يحافظ على المصطلحات الطبية وأسماء الأدوية والجرعات والاختصارات دون تغيير.</string>
+    <string name="translation_medical_enable">تفعيل الوضع الطبي</string>
+    <string name="translation_medical_show_terms">إظهار المصطلح الأصلي بجانب الترجمة</string>
+    <string name="translation_medical_disclaimer">الترجمات غير معتمدة سريرياً — تحقق دائماً من النص الأصلي.</string>
+    <string name="translation_privacy">الخصوصية والسجل</string>
+    <string name="translation_confirm_online">اطلب التأكيد قبل إرسال النص إلى خدمة عبر الإنترنت</string>
+    <string name="translation_save_history">الاحتفاظ بسجل الترجمة على هذا الجهاز</string>
+    <string name="translation_privacy_note">يُرسل نصك إلى مزود خارجي فقط عندما تختار مزوداً عبر الإنترنت. تُحفظ مفاتيح API مشفرة على هذا الجهاز ولا تُدرج في كود التطبيق أبداً.</string>
+    <string name="translation_history">سجل الترجمة</string>
+    <string name="translation_dictionary">القاموس الشخصي</string>
+    <string name="translation_credentials">بيانات اعتماد المزودين</string>
+    <string name="translation_deepl_key">مفتاح DeepL API (المفاتيح المجانية تنتهي بـ :fx)</string>
+    <string name="translation_microsoft_key">مفتاح Microsoft Translator</string>
+    <string name="translation_microsoft_region">منطقة Azure (اختياري، مثل westeurope)</string>
+    <string name="translation_libre_url">رابط خادم LibreTranslate</string>
+    <string name="translation_mymemory_email">البريد الإلكتروني لـ MyMemory (اختياري، يرفع الحصة المجانية)</string>
+    <string name="translation_offline_packs">حزم اللغات دون اتصال</string>
+    <string name="translation_offline_packs_desc">نزّل حزم اللغات (~30 ميجابايت لكل حزمة) للترجمة دون إنترنت. بعد التنزيل تعمل الترجمة بالكامل على هذا الجهاز.</string>
+    <string name="translation_pack_failed">فشل التنزيل — تحقق من اتصالك</string>
+    <string name="translation_pack_delete">مثبتة</string>
+    <string name="translation_pack_download">تنزيل</string>
+    <string name="translation_search_history">البحث في السجل</string>
+    <string name="translation_clear_all">مسح السجل</string>
+    <string name="translation_favorite">المفضلة</string>
+    <string name="translation_export">تصدير</string>
+    <string name="translation_import">استيراد</string>
+    <string name="translation_term">المصطلح</string>
+    <string name="translation_translation">الترجمة</string>
+    <string name="translation_note">ملاحظة (اختياري)</string>
+    <string name="translation_import_hint">مدخل واحد في كل سطر: المصطلح = الترجمة | ملاحظة اختيارية</string>
+    <string name="translation_save_key">حفظ المفتاح</string>
+    <string name="profile_writing">الكتابة</string>
+    <string name="profile_drawing">الرسم</string>
+    <string name="profile_study">الدراسة</string>
+    <string name="profile_presentation">العروض</string>
 </resources>

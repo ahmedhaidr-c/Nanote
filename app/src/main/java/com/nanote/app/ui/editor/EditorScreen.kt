@@ -78,6 +78,12 @@ fun EditorScreen(
     val handwritingBusy by vm.handwritingBusy.collectAsStateWithLifecycle()
     val pendingImages by vm.pendingImages.collectAsStateWithLifecycle()
 
+    // NaNote Translation Engine — floating popup over the document.
+    com.nanote.app.ui.translation.TranslationPopupHost(
+        coordinator = vm.translation,
+        onInsertIntoNote = vm::insertTranslationIntoNote
+    )
+
     val settingsVm: SettingsViewModel = hiltViewModel()
     val settings by settingsVm.settings.collectAsStateWithLifecycle()
 
@@ -421,7 +427,7 @@ fun EditorScreen(
                         onRecolor = vm::recolorSelection,
                         onConvertHandwriting = ::convertHandwriting,
                         onCopyText = { TextActions.copy(context, vm.selectedElementsText()) },
-                        onTranslate = { TextActions.translate(context, vm.selectedElementsText()) },
+                        onTranslate = { vm.translateSelection() },
                         onAskAi = if (aiApp != null) {
                             { TextActions.askAi(context, vm.selectedElementsText(), aiApp) }
                         } else null,
@@ -464,7 +470,7 @@ fun EditorScreen(
                         onHandleDragEnd = { },
                         onCopy = { TextActions.copy(context, vm.selectedText()) },
                         onSelectAll = { vm.selectAllText() },
-                        onTranslate = { TextActions.translate(context, vm.selectedText()) },
+                        onTranslate = { vm.translateSelection() },
                         onAskAi = if (aiApp != null) {
                             { TextActions.askAi(context, vm.selectedText(), aiApp) }
                         } else null,
@@ -591,7 +597,7 @@ fun EditorScreen(
                         onDuplicateSelection = vm::duplicateSelection,
                         onRecolorSelection = vm::recolorSelection,
                         onSelectionTextCopy = { TextActions.copy(context, vm.selectedElementsText()) },
-                        onSelectionTextTranslate = { TextActions.translate(context, vm.selectedElementsText()) },
+                        onSelectionTextTranslate = { vm.translateSelection() },
                         onSelectionTextAsk = if (aiApp != null) {
                             { TextActions.askAi(context, vm.selectedElementsText(), aiApp) }
                         } else null,
