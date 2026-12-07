@@ -191,12 +191,13 @@ fun TextObjectEditor(
     session: TextEditSession,
     zoom: ZoomState,
     pageTop: Float,
+    pageLeft: Float = 0f,
     onSession: (TextEditSession) -> Unit,
     onDone: () -> Unit
 ) {
     val t = session.current
     val scale = zoom.scale
-    val left = t.x * scale + zoom.offset.x
+    val left = (t.x + pageLeft) * scale + zoom.offset.x
     val top = (t.y + pageTop) * scale + zoom.offset.y
     val widthPx = t.width * scale
     val fontPx = (t.size * scale)

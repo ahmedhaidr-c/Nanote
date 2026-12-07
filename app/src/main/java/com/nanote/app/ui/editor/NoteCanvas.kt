@@ -56,6 +56,8 @@ import com.nanote.app.domain.InkPoint
 import com.nanote.app.domain.PageContentDto
 import com.nanote.app.domain.PenConfig
 import com.nanote.app.data.FingerAction as FingerActionSettings
+import com.nanote.app.data.PalmRejection
+import com.nanote.app.input.StylusInputMonitor
 import com.nanote.app.domain.ShapeConfig
 import com.nanote.app.domain.ShapeType
 import com.nanote.app.domain.StrokeDto
@@ -249,6 +251,8 @@ fun NoteCanvas(
     pageMode: String = "VERTICAL",
     /** What a single finger does: DRAW / SCROLL / IGNORE. */
     fingerAction: String = "SCROLL",
+    /** Palm-rejection level applied to finger drawing (OFF / BALANCED / STRICT). */
+    palmRejection: String = "OFF",
     textSelectionActive: Boolean = false,
     callbacks: NoteCanvasCallbacks,
     modifier: Modifier = Modifier
@@ -411,9 +415,21 @@ fun NoteCanvas(
                     val isStylus = down.type == PointerType.Stylus
                     val isPenEraser = down.type == PointerType.Eraser
                     val isMouse = down.type == PointerType.Mouse
-                    val canDraw = isStylus || isMouse || isPenEraser ||
-                        (!stylusOnly && fingerAction != FingerActionSettings.IGNORE)
-                    val fingerIgnore = !isStylus && !isMouse && !isPenEraser && fingerAction == FingerActionSettings.IGNORE
+                    val isFinger = !isStylus && !isMouse && !isPenEraser
+                    // Finger drawing is gated by palm rejection: STRICT keeps
+                    // drawing stylus-only; BALANCED ignores fingers while the
+                    // stylus is (or was very recently) in use; OFF always lets
+                    // the configured finger mode apply. Real device events
+                    // decide "stylus in use", not device names.
+                    val fingerCanDraw = isFinger && !stylusOnly &&
+                        fingerAction != FingerActionSettings.IGNORE &&
+                        when (palmRejection) {
+                            PalmRejection.OFF -> true
+                            PalmRejection.BALANCED -> !StylusInputMonitor.stylusActiveRecently()
+                            else -> false // STRICT: only the stylus draws
+                        }
+                    val canDraw = isStylus || isMouse || isPenEraser || fingerCanDraw
+                    val fingerIgnore = isFinger && fingerAction == FingerActionSettings.IGNORE
 
                     // Hand tool always pans, regardless of pointer type.
                     val isHandTool = s.tool == Tool.HAND
@@ -789,13 +805,15 @@ fun NoteCanvas(
                                     val cp = zoom.screenToContent(down.position)
                                     layoutState.value.pageAt(cp.x, cp.y)?.let {
                                         val t = layoutState.value.topOf(it.id) ?: 0f
-                                        cb.value.onTap(it.id, cp.x, cp.y - t)
+                                        val l = layoutState.value.leftOf(it.id) ?: 0f
+                                        cb.value.onTap(it.id, cp.x - l, cp.y - t)
                                     }
                                 } else if (s2.tool == Tool.LASSO) {
                                     val cp = zoom.screenToContent(down.position)
                                     layoutState.value.pageAt(cp.x, cp.y)?.let { pg ->
                                         val t = layoutState.value.topOf(pg.id) ?: 0f
-                                        cb.value.onLassoTap(pg.id, cp.x, cp.y - t)
+                                        val l = layoutState.value.leftOf(pg.id) ?: 0f
+                                        cb.value.onLassoTap(pg.id, cp.x - l, cp.y - t)
                                     } ?: cb.value.onLassoTap("", cp.x, cp.y)
                                 } else if (
                                     s2.tool != Tool.TEXT_SELECT &&
@@ -828,7 +846,8 @@ fun NoteCanvas(
                             val cp = zoom.screenToContent(pos)
                             val pg = layoutState.value.pageAt(cp.x, cp.y) ?: return@detectTapGestures
                             val t = layoutState.value.topOf(pg.id) ?: 0f
-                            cb.value.onTextTap(pg.id, cp.x, cp.y - t, false)
+                            val l = layoutState.value.leftOf(pg.id) ?: 0f
+                            cb.value.onTextTap(pg.id, cp.x - l, cp.y - t, false)
                         }
                     },
                     onLongPress = { pos ->
@@ -840,12 +859,13 @@ fun NoteCanvas(
                         val cp = zoom.screenToContent(pos)
                         val pg = layoutState.value.pageAt(cp.x, cp.y) ?: return@detectTapGestures
                         val t = layoutState.value.topOf(pg.id) ?: 0f
+                        val l = layoutState.value.leftOf(pg.id) ?: 0f
                         // Cancel the ink dot / highlighter dab that touch-down started.
                         if (liveStrokePageId != null) {
                             cb.value.strokeCancel()
                             liveStrokePageId = null
                         }
-                        cb.value.onTextTap(pg.id, cp.x, cp.y - t, true)
+                        cb.value.onTextTap(pg.id, cp.x - l, cp.y - t, true)
                     }
                 )
             }

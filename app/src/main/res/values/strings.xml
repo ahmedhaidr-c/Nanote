@@ -87,6 +87,8 @@
     <string name="action_toggle_pen">Pen</string>
     <string name="action_previous_tool">Previous tool</string>
     <string name="finger_mode">Finger mode</string>
+    <string name="profile_custom">Custom</string>
+    <string name="finger_palm_note">Finger drawing also follows palm rejection: Strict keeps drawing pen-only; Balanced blocks the finger only while the pen is in use.</string>
     <string name="reduce_motion">Reduce motion</string>
     <string name="reduce_motion_desc">Turns off interface animations (the brand intro, card and toolbar motion).</string>
     <string name="replay_intro">Replay brand intro</string>

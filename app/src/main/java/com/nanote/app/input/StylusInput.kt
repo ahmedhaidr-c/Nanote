@@ -1,5 +1,8 @@
 package com.nanote.app.input
 
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -20,6 +23,11 @@ data class StylusButtonEvent(
  *
  * The events are tapped *without* consuming them, so normal Compose pointer
  * handling is completely unaffected — this is a passive observer.
+ *
+ * Barrel-button classification: a single PRIMARY press is delayed by
+ * [DOUBLE_WINDOW_MS]; if a second press arrives within the window a DOUBLE
+ * is emitted instead, so a mapped single-press action never fires together
+ * with (and then immediately undo) a double-press action.
  */
 object StylusInputMonitor {
 
@@ -37,7 +45,22 @@ object StylusInputMonitor {
     @Volatile var lastButtons: Int = 0
         private set
 
+    /** Uptime millis of the last stylus contact / hover (palm rejection). */
+    @Volatile private var lastStylusActivityMs: Long = 0L
+
     private var lastPrimaryPressUptime = 0L
+    private val handler = Handler(Looper.getMainLooper())
+    private var pendingSingle: Runnable? = null
+    private const val DOUBLE_WINDOW_MS = 350L
+
+    /**
+     * True while the stylus is (or was very recently) in use — the window in
+     * which "balanced" palm rejection ignores finger input. Only real events
+     * count, so devices without a stylus never trigger it.
+     */
+    fun stylusActiveRecently(windowMs: Long = 1500L): Boolean =
+        pressure > 0f || hover ||
+            (lastStylusActivityMs != 0L && SystemClock.uptimeMillis() - lastStylusActivityMs < windowMs)
 
     /** Call from Activity.dispatchTouchEvent. */
     fun onTouchEvent(event: MotionEvent) {
@@ -58,16 +81,25 @@ object StylusInputMonitor {
                     tilt = event.getAxisValue(MotionEvent.AXIS_TILT, 0)
                     eraser = tool == MotionEvent.TOOL_TYPE_ERASER
                     hover = false
+                    lastStylusActivityMs = SystemClock.uptimeMillis()
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                val tool = event.getToolType(0)
+                if (tool == MotionEvent.TOOL_TYPE_STYLUS || tool == MotionEvent.TOOL_TYPE_ERASER) {
+                    lastStylusActivityMs = SystemClock.uptimeMillis()
+                }
                 pressure = 0f
                 tilt = 0f
             }
         }
     }
 
-    /** Call from Activity.dispatchGenericMotionEvent (hover). */
+    /**
+     * Call from Activity.dispatchGenericMotionEvent (hover). Purely
+     * observational — the return value is informational only and must not
+     * be used to consume the event.
+     */
     fun onGenericMotionEvent(event: MotionEvent): Boolean {
         val tool = event.getToolType(0)
         if (tool != MotionEvent.TOOL_TYPE_STYLUS) return false
@@ -76,6 +108,7 @@ object StylusInputMonitor {
                 hover = true
                 pressure = 0f
                 tilt = event.getAxisValue(MotionEvent.AXIS_TILT, 0)
+                lastStylusActivityMs = SystemClock.uptimeMillis()
                 return true
             }
             MotionEvent.ACTION_HOVER_EXIT -> {
@@ -87,12 +120,27 @@ object StylusInputMonitor {
     }
 
     private fun emitPrimary() {
-        val now = android.os.SystemClock.uptimeMillis()
-        val double = now - lastPrimaryPressUptime < 350
+        val now = SystemClock.uptimeMillis()
+        val double = now - lastPrimaryPressUptime < DOUBLE_WINDOW_MS
         lastPrimaryPressUptime = now
-        (buttonEvents as MutableSharedFlow).tryEmit(
-            StylusButtonEvent(StylusButtonKind.PRIMARY, if (double) StylusButtonPressType.DOUBLE else StylusButtonPressType.SINGLE)
-        )
+        if (double) {
+            // The earlier press turns out to be the first half of a double:
+            // cancel its pending single-press action.
+            pendingSingle?.let { handler.removeCallbacks(it) }
+            pendingSingle = null
+            (buttonEvents as MutableSharedFlow).tryEmit(
+                StylusButtonEvent(StylusButtonKind.PRIMARY, StylusButtonPressType.DOUBLE)
+            )
+        } else {
+            val pending = Runnable {
+                pendingSingle = null
+                (buttonEvents as MutableSharedFlow).tryEmit(
+                    StylusButtonEvent(StylusButtonKind.PRIMARY, StylusButtonPressType.SINGLE)
+                )
+            }
+            pendingSingle = pending
+            handler.postDelayed(pending, DOUBLE_WINDOW_MS)
+        }
     }
 
     private fun emitSecondary() {

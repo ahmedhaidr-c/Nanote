@@ -176,7 +176,7 @@ data class StylusSettings(
     /** Pressure strength multiplier (0.25..2). */
     val pressureStrength: Float = 1f,
     val fingerAction: String = FingerAction.SCROLL,
-    val palmRejection: String = PalmRejection.STRICT,
+    val palmRejection: String = PalmRejection.BALANCED,
     /** Active built-in profile (WRITING / DRAWING / STUDY / PRESENTATION / CUSTOM). */
     val profile: String = "WRITING"
 ) {

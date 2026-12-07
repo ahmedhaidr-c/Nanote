@@ -66,10 +66,19 @@ class ZoomState {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var flingJob: Job? = null
 
+    /**
+     * Generation of the programmatic (animated) page scroll. Bumped by
+     * [stopFling] — which is called on every new touch — so a running
+     * smooth scroll aborts itself instead of fighting the user's finger.
+     */
+    var programmaticGen: Long = 0L
+        private set
+
     /** Stops a running fling (new touch, programmatic scroll, zoom…). */
     fun stopFling() {
         flingJob?.cancel()
         flingJob = null
+        programmaticGen++
     }
 
     /**
@@ -169,7 +178,10 @@ class ZoomState {
     private fun maybeInit() {
         if (initialized || viewport == IntSize.Zero || contentW <= 0f) return
         initialized = true
-        scale = viewport.width / contentW
+        // Fit one page (fitContentW) — in paged mode the full strip width
+        // would shrink every page to fit the screen at once.
+        val fitW = if (fitContentW > 0f) fitContentW else contentW
+        scale = viewport.width / fitW
         offset = Offset(0f, 0f)
     }
 

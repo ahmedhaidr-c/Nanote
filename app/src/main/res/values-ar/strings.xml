@@ -87,6 +87,8 @@
     <string name="action_toggle_pen">القلم</string>
     <string name="action_previous_tool">الأداة السابقة</string>
     <string name="finger_mode">وضع الإصبع</string>
+    <string name="profile_custom">مخصص</string>
+    <string name="finger_palm_note">رسم الإصبع يتبع رفض راحة اليد أيضاً: «صارم» يقيّد الرسم بالقلم فقط، و«متوازن» يمنع الإصبع أثناء استخدام القلم فقط.</string>
     <string name="reduce_motion">تقليل الحركة</string>
     <string name="reduce_motion_desc">يوقف حركات الواجهة (المقدمة، حركات البطاقات وشريط الأدوات).</string>
     <string name="replay_intro">إعادة عرض المقدمة</string>

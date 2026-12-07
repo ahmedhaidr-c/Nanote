@@ -114,8 +114,13 @@ data class EditorUiState(
     val quickNav: Boolean = true,
     val flingEnabled: Boolean = true,
     /** Stylus & input preferences (buttons, pressure, finger behaviour). */
-    val stylus: com.nanote.app.data.StylusSettings = com.nanote.app.data.StylusSettings()
+    val stylus: com.nanote.app.data.StylusSettings = com.nanote.app.data.StylusSettings(),
+    /** Pending programmatic page navigation requested by buttons / keyboard / stylus. */
+    val navRequest: PageNavRequest? = null
 )
+
+/** A page navigation request — [seq] makes every request unique so a repeat fires again. */
+data class PageNavRequest(val target: Int, val seq: Long)
 
 /** Alignment guide (page-local coordinate) displayed while moving a selection. */
 data class SnapGuide(val vertical: Boolean, val pos: Float)
@@ -457,6 +462,7 @@ class EditorViewModel @Inject constructor(
     fun setTool(tool: Tool) {
         if (tool != Tool.TEXT_SELECT) clearTextSelection()
         if (tool != Tool.LASER) laserClear()
+        val old = _state.value.tool
         _state.update {
             it.copy(
                 tool = tool,
@@ -464,6 +470,9 @@ class EditorViewModel @Inject constructor(
                 selectedPageId = null
             )
         }
+        // Remember the tool we just left so "previous tool" actions can
+        // bounce back (also tracked for UI switches, not just stylus buttons).
+        if (tool != old) previousTool = old
     }
 
     fun setToolConfig(tool: Tool, config: PenConfig) {
@@ -1892,7 +1901,11 @@ class EditorViewModel @Inject constructor(
         )
     }
 
-    /** Page turn used by the quick bar and the keyboard. */
+    /**
+     * Page turn used by the quick bar, the keyboard and the stylus buttons.
+     * Emits a [PageNavRequest] that the screen turns into the configured
+     * animated transition (and scrolls the canvas to the page).
+     */
     fun turnPage(delta: Int) {
         val s = _state.value
         if (s.pages.isEmpty()) return
@@ -1901,18 +1914,29 @@ class EditorViewModel @Inject constructor(
             delta <= Int.MIN_VALUE / 2 -> 0
             else -> (s.currentPage + delta).coerceIn(0, s.pages.lastIndex)
         }
-        setCurrentPage(target)
+        requestPage(target)
+    }
+
+    /** Requests an animated jump to [target] (used by turnPage and page-delete). */
+    fun requestPage(target: Int) {
+        val clamped = target.coerceIn(0, (_state.value.pages.size - 1).coerceAtLeast(0))
+        _state.update { it.copy(navRequest = PageNavRequest(clamped, System.nanoTime())) }
+    }
+
+    /** Clears a consumed navigation request (called by the screen after animating). */
+    fun clearNavRequest() {
+        if (_state.value.navRequest != null) _state.update { it.copy(navRequest = null) }
     }
 
     // ---------------- stylus actions ----------------
 
     private var lastToolBeforeEraser: Tool = Tool.PEN
-    private var lastTool: Tool = Tool.PEN
+    /** Tool active before the current one (updated on every real tool switch). */
+    private var previousTool: Tool = Tool.PEN
 
     /** Executes a stylus button action (see [com.nanote.app.data.StylusAction]). */
     fun executeStylusAction(action: String) {
         val s = _state.value
-        if (lastTool != s.tool) lastTool = s.tool
         when (action) {
             com.nanote.app.data.StylusAction.TOGGLE_ERASER -> {
                 if (s.tool == Tool.ERASER) {
@@ -1923,7 +1947,7 @@ class EditorViewModel @Inject constructor(
                 }
             }
             com.nanote.app.data.StylusAction.TOGGLE_PEN -> setTool(Tool.PEN)
-            com.nanote.app.data.StylusAction.PREVIOUS_TOOL -> setTool(lastTool.takeIf { it != s.tool } ?: Tool.ERASER)
+            com.nanote.app.data.StylusAction.PREVIOUS_TOOL -> setTool(previousTool.takeIf { it != s.tool } ?: Tool.PEN)
             com.nanote.app.data.StylusAction.LASER -> setTool(Tool.LASER)
             com.nanote.app.data.StylusAction.LASSO -> setTool(Tool.LASSO)
             com.nanote.app.data.StylusAction.UNDO -> undo()

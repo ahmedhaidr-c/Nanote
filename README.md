@@ -127,6 +127,48 @@ MIT
 
 ---
 
+## v1.9.1 — Navigation & Stylus Polish (Bug-Fix Release)
+
+### Fixed
+- **Page transitions actually animate now**: the Slide and Flip styles had a
+  race that made every jump snap instantly after the duration elapsed; the pan
+  is now applied from inside the animation itself (the same proven pattern the
+  inertia fling uses) at display refresh rate.
+- **Quick-bar / keyboard / stylus page turns now scroll the canvas**: the
+  prev/next buttons, hardware keys and mapped barrel-button actions changed
+  only the page indicator without moving the view; they now go through the
+  configured animated transition (and rapid turns cancel the running one).
+- **Horizontal (paged) layout navigation**: animated jumps used the vertical
+  page positions, landing in the middle of nowhere in page-by-page mode; the
+  screen now computes the layout the same way the canvas does.
+- **Paged-mode overlays**: the inline text editor, the selection context bar,
+  the text-tool tap, lasso taps and long-press text selection all account for
+  the page's horizontal offset (text no longer lands on the wrong spot).
+- **Finger mode works**: selecting "finger: draw" had no effect while palm
+  rejection was active; palm rejection now gates finger drawing cleanly
+  (Strict = pen only, Balanced = blocked only while the pen is actually in
+  use, Off = always) instead of hard-disabling finger drawing.
+- **Double-press no longer double-fires**: a quick double press of the barrel
+  button used to trigger the single-press action first; the single press is
+  now delayed by the 350 ms classification window.
+- **"Previous tool" action** now tracks every real tool switch (UI included),
+  not only switches that happened during stylus actions.
+- **Fade transition scrim** can never get stuck: it is reset even when the
+  transition is cancelled mid-way (new touch or a newer jump); a new touch
+  also stops a running page transition instead of fighting the finger.
+- The quick-bar scrub slider follows the current page while panning/flinging.
+- Hover / tilt / eraser readouts in the stylus test pad update live (polled
+  only while the pad is visible); hover events are never consumed by the app.
+
+### Changed
+- Switching the page layout re-anchors the view on the current page.
+- Manual edits to the stylus settings mark the profile as "Custom" (with a
+  chip) so the profile row keeps reflecting reality.
+- The finger-mode toolbar item shows a distinct icon per mode and the settings
+  explain how palm rejection interacts with finger drawing.
+
+---
+
 ## v1.9.0 — Navigation & Page Transitions, Stylus System, Intro Fix
 
 ### Fixed

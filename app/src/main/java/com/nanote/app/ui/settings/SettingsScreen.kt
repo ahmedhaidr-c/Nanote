@@ -91,7 +91,14 @@ class SettingsEditorViewModel @Inject constructor(
         viewModelScope.launch { repo.setEditorPrefsValue(transform(editorPrefs.value)) }
 
     fun setStylus(transform: (com.nanote.app.data.StylusSettings) -> com.nanote.app.data.StylusSettings) =
-        viewModelScope.launch { repo.setStylusSettings(transform(stylus.value)) }
+        viewModelScope.launch {
+            val next = transform(stylus.value)
+            // Manual tweaks detach from the built-in profile — show it as custom
+            // so the chip row keeps reflecting reality.
+            val detached = if (next.profile != "CUSTOM" &&
+                com.nanote.app.data.StylusSettings.PROFILES.none { it.second == next }) next.copy(profile = "CUSTOM") else next
+            repo.setStylusSettings(detached)
+        }
 
     fun applyProfile(name: String) {
         val preset = com.nanote.app.data.StylusSettings.PROFILES.firstOrNull { it.first == name }?.second ?: return
@@ -404,6 +411,9 @@ fun SettingsScreen(
                 com.nanote.app.data.StylusSettings.PROFILES.forEach { (name, _) ->
                     FilterChip(selected = stylus.profile == name, onClick = { vm.applyProfile(name) }, label = { Text(name) })
                 }
+                if (stylus.profile == "CUSTOM") {
+                    FilterChip(selected = true, onClick = {}, label = { Text(stringResource(R.string.profile_custom)) })
+                }
             }
             StylusActionRow(stringResource(R.string.stylus_primary_button), stylus.primaryAction) { a -> vm.setStylus { it.copy(primaryAction = a) } }
             StylusActionRow(stringResource(R.string.stylus_double_press), stylus.doublePressAction) { a -> vm.setStylus { it.copy(doublePressAction = a) } }
@@ -443,6 +453,11 @@ fun SettingsScreen(
                     FilterChip(selected = stylus.palmRejection == pr, onClick = { vm.setStylus { it.copy(palmRejection = pr) } }, label = { Text(stringResource(label)) })
                 }
             }
+            Text(
+                stringResource(R.string.finger_palm_note),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
             // Live stylus diagnostics: pressure / tilt / hover while writing here.
             StylusTestPad()
             HorizontalDivider(Modifier.padding(vertical = 8.dp))
@@ -593,7 +608,18 @@ private fun StylusActionRow(title: String, current: String, onPick: (String) -> 
 private fun StylusTestPad() {
     val history = remember { androidx.compose.runtime.mutableStateListOf<Float>() }
     var live by remember { mutableStateOf("—") }
-    val mon = com.nanote.app.input.StylusInputMonitor
+    // Hover / tilt / eraser change without touches, so they are polled a few
+    // times a second while this pad is visible (and only then).
+    var hoverInfo by remember { mutableStateOf("") }
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        val mon = com.nanote.app.input.StylusInputMonitor
+        while (true) {
+            hoverInfo = "hover: ${if (mon.hover) "yes" else "no"}  " +
+                "tilt: %.0f°".format(Math.toDegrees(mon.tilt.toDouble())) +
+                "  eraser: ${if (mon.eraser) "yes" else "no"}"
+            kotlinx.coroutines.delay(100)
+        }
+    }
     Column {
         Text(stringResource(R.string.stylus_test), style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(vertical = 4.dp))
         Text(live, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -637,11 +663,7 @@ private fun StylusTestPad() {
                 }
             }
             Text(
-                buildString {
-                    append("hover: ${if (mon.hover) "yes" else "no"}  ")
-                    append("tilt: %.0f°".format(Math.toDegrees(mon.tilt.toDouble())))
-                    append("  eraser: ${if (mon.eraser) "yes" else "no"}")
-                },
+                hoverInfo,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp)

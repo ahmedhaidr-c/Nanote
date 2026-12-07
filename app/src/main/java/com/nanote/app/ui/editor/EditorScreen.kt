@@ -84,7 +84,12 @@ fun EditorScreen(
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val zoom = remember { ZoomState() }
-    val layout = remember(state.pages) { PageLayoutInfo(state.pages) }
+    // Must match the canvas layout: PAGED mode lays the pages out side by side
+    // (a vertical-only layout here made every animated page jump scroll to a
+    // meaningless position in horizontal mode).
+    val layout = remember(state.pages, state.pageMode) {
+        PageLayoutInfo(state.pages, horizontal = state.pageMode == "PAGED")
+    }
 
     var renameOpen by remember { mutableStateOf(false) }
     var templateOpen by remember { mutableStateOf(false) }
@@ -260,19 +265,42 @@ fun EditorScreen(
     }
 
     /** Animated jump to a page using the configured transition style. */
-    var pendingScroll by remember { mutableStateOf<Triple<Int, String, Int>?>(null) }
-    var pageFade by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    var pendingScroll by remember { mutableStateOf<PageScrollRequest?>(null) }
+    var scrollSeq by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    var pageFade by androidx.compose.runtime.mutableFloatStateOf(0f)
     fun jumpToPage(index: Int) {
         vm.setCurrentPage(index)
-        pendingScroll = Triple(index, state.transition, state.transitionMs)
+        scrollSeq++
+        pendingScroll = PageScrollRequest(index, state.transition, state.transitionMs, scrollSeq)
     }
+    // A new request cancels a running transition (LaunchedEffect restart), and
+    // the finally guarantees the fade scrim is cleared even on cancellation.
     androidx.compose.runtime.LaunchedEffect(pendingScroll) {
-        val (index, style, ms) = pendingScroll ?: return@LaunchedEffect
+        val req = pendingScroll ?: return@LaunchedEffect
         val horizontal = layout.horizontal
-        val x = (if (horizontal) layout.leftOfIndex(index) else 0f) - 10f
-        val y = (if (horizontal) 0f else layout.topOfIndex(index)) - 10f
-        zoom.smoothScrollTo(x.coerceAtLeast(0f), y.coerceAtLeast(0f), style, ms, fade = { pageFade = it })
-        pageFade = 0f
+        val x = (if (horizontal) layout.leftOfIndex(req.index) else 0f) - 10f
+        val y = (if (horizontal) 0f else layout.topOfIndex(req.index)) - 10f
+        try {
+            zoom.smoothScrollTo(x.coerceAtLeast(0f), y.coerceAtLeast(0f), req.style, req.ms, fade = { pageFade = it })
+        } finally {
+            pageFade = 0f
+        }
+    }
+
+    // Page turns requested by the quick bar, the keyboard and the stylus
+    // buttons — the view model asks, this effect turns it into the animated
+    // transition (and scrolls the canvas to the target page).
+    androidx.compose.runtime.LaunchedEffect(state.navRequest) {
+        val req = state.navRequest ?: return@LaunchedEffect
+        vm.clearNavRequest()
+        if (state.pages.indices.contains(req.target)) jumpToPage(req.target)
+    }
+
+    // Switching the page layout re-anchors the view on the current page.
+    androidx.compose.runtime.LaunchedEffect(state.pageMode) {
+        if (state.notebook != null && state.pages.isNotEmpty()) {
+            jumpToPage(state.currentPage.coerceIn(0, state.pages.lastIndex))
+        }
     }
 
     // AI assistant chosen by the user
@@ -307,10 +335,11 @@ fun EditorScreen(
                     NoteCanvas(
                         state = state,
                         zoom = zoom,
-                        stylusOnly = settings.stylusOnly || state.stylus.palmRejection != com.nanote.app.data.PalmRejection.OFF,
+                        stylusOnly = settings.stylusOnly,
                         live = vm.live,
                         pageMode = state.pageMode,
                         fingerAction = state.stylus.fingerAction,
+                        palmRejection = state.stylus.palmRejection,
                         textSelectionActive = textSelection != null,
                         callbacks = callbacks,
                         modifier = Modifier.fillMaxSize()
@@ -322,6 +351,7 @@ fun EditorScreen(
                             session = session,
                             zoom = zoom,
                             pageTop = layout.topOf(session.pageId) ?: 0f,
+                            pageLeft = layout.leftOf(session.pageId) ?: 0f,
                             onSession = { textSession = it },
                             onDone = { commitTextSession() }
                         )
@@ -764,6 +794,9 @@ fun EditorScreen(
     }
 }
 
+/** One animated page-scroll request — [seq] makes repeats re-trigger the effect. */
+private data class PageScrollRequest(val index: Int, val style: String, val ms: Int, val seq: Int)
+
 /**
  * Positions the selection context bar right above the selection box (or
  * below it when the box touches the top bar). Also offers a paste button
@@ -840,11 +873,12 @@ private fun SelectionContextLayer(
     var barWidth by remember { mutableStateOf(0) }
     var barHeight by remember { mutableStateOf(0) }
     val top = layout.topOf(pid) ?: 0f
-    // content → screen
-    val sx = { x: Float -> x * zoom.scale + zoom.offset.x }
-    val sy = { y: Float -> y * zoom.scale + zoom.offset.y }
+    val left = layout.leftOf(pid) ?: 0f
+    // content (page-local) → screen
+    val sx = { x: Float -> (x + left) * zoom.scale + zoom.offset.x }
+    val sy = { y: Float -> (y + top) * zoom.scale + zoom.offset.y }
     val boxLeft = sx(bb[0]); val boxRight = sx(bb[2])
-    val boxTop = sy(bb[1] + top); val boxBottom = sy(bb[3] + top)
+    val boxTop = sy(bb[1]); val boxBottom = sy(bb[3])
     val placeBelow = boxTop - barHeight - 52f < 0f
     val y = if (placeBelow) boxBottom + 14f else boxTop - barHeight - 14f - 30f * zoom.scale
     BoxWithConstraints(Modifier.fillMaxSize()) {

@@ -41,6 +41,7 @@ import androidx.compose.material.icons.automirrored.rounded.TextSnippet
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Circle
@@ -507,7 +508,7 @@ fun FloatingToolbar(
                                 Icon(
                                     when (state.stylus.fingerAction) {
                                         com.nanote.app.data.FingerAction.DRAW -> Icons.Rounded.Gesture
-                                        com.nanote.app.data.FingerAction.IGNORE -> Icons.Rounded.PanTool
+                                        com.nanote.app.data.FingerAction.IGNORE -> Icons.Rounded.Block
                                         else -> Icons.Rounded.PanTool
                                     },
                                     null

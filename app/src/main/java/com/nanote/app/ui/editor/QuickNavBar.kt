@@ -51,6 +51,11 @@ fun QuickNavBar(
     var jumpDialog by remember { mutableStateOf(false) }
     var scrub by remember { mutableFloatStateOf(currentPage.toFloat()) }
     var scrubbing by remember { mutableStateOf(false) }
+    // Keep the slider in sync with the page indicator while the user is not
+    // actively scrubbing (panning / flinging changes the current page).
+    androidx.compose.runtime.LaunchedEffect(currentPage) {
+        if (!scrubbing) scrub = currentPage.toFloat()
+    }
     Surface(
         color = MaterialTheme.colorScheme.surface,
         shape = androidx.compose.foundation.shape.RoundedCornerShape(22.dp),

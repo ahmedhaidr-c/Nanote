@@ -59,9 +59,9 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun dispatchGenericMotionEvent(ev: android.view.MotionEvent?): Boolean {
-        if (ev != null && com.nanote.app.input.StylusInputMonitor.onGenericMotionEvent(ev)) {
-            return true
-        }
+        // Purely observational: the stylus hover is recorded but the event
+        // itself always continues to the normal view/Compose dispatch.
+        ev?.let { com.nanote.app.input.StylusInputMonitor.onGenericMotionEvent(it) }
         return super.dispatchGenericMotionEvent(ev)
     }
 
