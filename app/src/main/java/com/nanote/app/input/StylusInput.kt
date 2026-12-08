@@ -6,7 +6,11 @@ import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /** A stylus barrel button event, already de-bounced and classified. */
 enum class StylusButtonKind { PRIMARY, SECONDARY }
@@ -18,8 +22,47 @@ data class StylusButtonEvent(
 )
 
 /**
+ * Everything the passive observer currently knows about the pen — used by the
+ * hover cursor, palm rejection, the diagnostics screen and the test screen.
+ * Coordinates are window-space pixels (the same MotionEvent x/y the system
+ * delivers).
+ */
+data class StylusLiveState(
+    val active: Boolean = false,
+    val hover: Boolean = false,
+    val hoverX: Float = 0f,
+    val hoverY: Float = 0f,
+    val pressure: Float = 0f,
+    val tilt: Float = 0f,
+    val orientation: Float = 0f,
+    val distance: Float = 0f,
+    val eraser: Boolean = false,
+    val buttons: Int = 0,
+    val toolType: Int = 0,
+    val deviceId: Int = -1,
+    val deviceName: String = "",
+    val timestampMs: Long = 0L
+)
+
+/** Features that were ever observed live — powers the capability report. */
+data class StylusObservations(
+    val sawPressure: Boolean = false,
+    val sawTilt: Boolean = false,
+    val sawOrientation: Boolean = false,
+    val sawDistance: Boolean = false,
+    val sawHover: Boolean = false,
+    val sawEraser: Boolean = false,
+    val sawPrimaryButton: Boolean = false,
+    val sawSecondaryButton: Boolean = false,
+    val sawBarrelRotation: Boolean = false,
+    /** Highest stylus pressure ever seen (auto pressure-range learning). */
+    val maxPressure: Float = 0f
+)
+
+/**
  * Watches the raw Android input events (dispatched through the activity) to
- * read what Compose does not expose: stylus barrel buttons, tilt and hover.
+ * read what Compose does not expose: stylus barrel buttons, tilt, orientation,
+ * hover position, distance and the eraser end.
  *
  * The events are tapped *without* consuming them, so normal Compose pointer
  * handling is completely unaffected — this is a passive observer.
@@ -31,9 +74,21 @@ data class StylusButtonEvent(
  */
 object StylusInputMonitor {
 
-    val buttonEvents: SharedFlow<StylusButtonEvent> = MutableSharedFlow(extraBufferCapacity = 16)
+    val buttonEvents: SharedFlow<StylusButtonEvent> =
+        MutableSharedFlow<StylusButtonEvent>(extraBufferCapacity = 16).asSharedFlow()
 
-    /** Latest stylus state, for the diagnostics screen. */
+    /** Human-readable event log for the stylus test screen. */
+    val eventLog: SharedFlow<String> =
+        MutableSharedFlow<String>(extraBufferCapacity = 64).asSharedFlow()
+
+    private val _liveState = MutableStateFlow(StylusLiveState())
+    /** Live stylus state; recomposes whatever collects it (hover cursor…). */
+    val liveState: StateFlow<StylusLiveState> = _liveState.asStateFlow()
+
+    private val _observations = MutableStateFlow(StylusObservations())
+    val observations: StateFlow<StylusObservations> = _observations.asStateFlow()
+
+    /** Latest stylus state, kept for quick non-reactive reads. */
     @Volatile var pressure: Float = 0f
         private set
     @Volatile var tilt: Float = 0f
@@ -53,6 +108,8 @@ object StylusInputMonitor {
     private var pendingSingle: Runnable? = null
     private const val DOUBLE_WINDOW_MS = 350L
 
+    private var maxPressureSeen = 0f
+
     /**
      * True while the stylus is (or was very recently) in use — the window in
      * which "balanced" palm rejection ignores finger input. Only real events
@@ -69,19 +126,68 @@ object StylusInputMonitor {
                 val pressed = event.actionMasked == MotionEvent.ACTION_BUTTON_PRESS
                 val buttons = event.buttonState
                 if (pressed) {
-                    if (buttons and MotionEvent.BUTTON_STYLUS_PRIMARY != 0) emitPrimary()
-                    if (buttons and MotionEvent.BUTTON_STYLUS_SECONDARY != 0) emitSecondary()
+                    if (buttons and MotionEvent.BUTTON_STYLUS_PRIMARY != 0) {
+                        emitPrimary()
+                        noteObservation({ it.copy(sawPrimaryButton = true) })
+                        logEvent("Barrel button: primary press")
+                    }
+                    if (buttons and MotionEvent.BUTTON_STYLUS_SECONDARY != 0) {
+                        emitSecondary()
+                        noteObservation({ it.copy(sawSecondaryButton = true) })
+                        logEvent("Barrel button: secondary press")
+                    }
                 }
                 lastButtons = buttons
+                _liveState.value = _liveState.value.copy(buttons = buttons)
             }
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
                 val tool = event.getToolType(0)
                 if (tool == MotionEvent.TOOL_TYPE_STYLUS || tool == MotionEvent.TOOL_TYPE_ERASER) {
-                    pressure = event.getPressure(0)
-                    tilt = event.getAxisValue(MotionEvent.AXIS_TILT, 0)
-                    eraser = tool == MotionEvent.TOOL_TYPE_ERASER
+                    val p = event.getPressure(0)
+                    val t = event.getAxisValue(MotionEvent.AXIS_TILT, 0)
+                    val o = event.getAxisValue(MotionEvent.AXIS_ORIENTATION, 0)
+                    val d = event.getAxisValue(MotionEvent.AXIS_DISTANCE, 0)
+                    val dev = event.device
+                    val name = dev?.name ?: ""
+                    val id = dev?.id ?: -1
+                    val isEraser = tool == MotionEvent.TOOL_TYPE_ERASER
+                    if (p > maxPressureSeen) {
+                        maxPressureSeen = p
+                        noteObservation({ it.copy(maxPressure = maxPressureSeen) })
+                    }
+                    pressure = p
+                    tilt = t
+                    eraser = isEraser
                     hover = false
                     lastStylusActivityMs = SystemClock.uptimeMillis()
+                    noteObservation {
+                        it.copy(
+                            sawPressure = it.sawPressure || p > 0.02f,
+                            sawTilt = it.sawTilt || t > 0.02f,
+                            sawOrientation = it.sawOrientation || o > 0.02f || o < -0.02f,
+                            sawDistance = it.sawDistance || d > 0.02f,
+                            sawEraser = it.sawEraser || isEraser
+                        )
+                    }
+                    _liveState.value = StylusLiveState(
+                        active = true,
+                        hover = false,
+                        hoverX = event.x,
+                        hoverY = event.y,
+                        pressure = p,
+                        tilt = t,
+                        orientation = o,
+                        distance = d,
+                        eraser = isEraser,
+                        buttons = event.buttonState,
+                        toolType = tool,
+                        deviceId = id,
+                        deviceName = name,
+                        timestampMs = System.currentTimeMillis()
+                    )
+                    if (event.actionMasked == MotionEvent.ACTION_DOWN && tool == MotionEvent.TOOL_TYPE_ERASER) {
+                        logEvent("Eraser end touch")
+                    }
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
@@ -91,14 +197,15 @@ object StylusInputMonitor {
                 }
                 pressure = 0f
                 tilt = 0f
+                _liveState.value = _liveState.value.copy(active = false, pressure = 0f, tilt = 0f)
             }
         }
     }
 
     /**
      * Call from Activity.dispatchGenericMotionEvent (hover). Purely
-     * observational — the return value is informational only and must not
-     * be used to consume the event.
+     * observational — the return value is informational only and must not be
+     * used to consume the event.
      */
     fun onGenericMotionEvent(event: MotionEvent): Boolean {
         val tool = event.getToolType(0)
@@ -108,15 +215,58 @@ object StylusInputMonitor {
                 hover = true
                 pressure = 0f
                 tilt = event.getAxisValue(MotionEvent.AXIS_TILT, 0)
+                val dist = event.getAxisValue(MotionEvent.AXIS_DISTANCE, 0)
+                val orient = event.getAxisValue(MotionEvent.AXIS_ORIENTATION, 0)
                 lastStylusActivityMs = SystemClock.uptimeMillis()
+                noteObservation {
+                    it.copy(
+                        sawHover = true,
+                        sawTilt = it.sawTilt || tilt > 0.02f,
+                        sawDistance = it.sawDistance || dist > 0.02f,
+                        sawOrientation = it.sawOrientation || orient > 0.02f || orient < -0.02f
+                    )
+                }
+                if (event.actionMasked == MotionEvent.ACTION_HOVER_ENTER) logEvent("Hover: pen entered range")
+                _liveState.value = StylusLiveState(
+                    active = true,
+                    hover = true,
+                    hoverX = event.x,
+                    hoverY = event.y,
+                    pressure = 0f,
+                    tilt = tilt,
+                    orientation = orient,
+                    distance = dist,
+                    eraser = false,
+                    buttons = event.buttonState,
+                    toolType = tool,
+                    deviceId = event.device?.id ?: -1,
+                    deviceName = event.device?.name ?: "",
+                    timestampMs = System.currentTimeMillis()
+                )
                 return true
             }
             MotionEvent.ACTION_HOVER_EXIT -> {
                 hover = false
+                logEvent("Hover: pen left range")
+                _liveState.value = _liveState.value.copy(active = false, hover = false)
                 return true
             }
         }
         return false
+    }
+
+    /** Test-screen helper: forget everything observed so far. */
+    fun resetObservations() {
+        maxPressureSeen = 0f
+        _observations.value = StylusObservations()
+    }
+
+    private fun noteObservation(block: (StylusObservations) -> StylusObservations) {
+        _observations.value = block(_observations.value)
+    }
+
+    private fun logEvent(message: String) {
+        (eventLog as MutableSharedFlow).tryEmit(message)
     }
 
     private fun emitPrimary() {

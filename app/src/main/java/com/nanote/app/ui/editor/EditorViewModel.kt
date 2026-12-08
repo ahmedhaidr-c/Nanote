@@ -605,9 +605,13 @@ class EditorViewModel @Inject constructor(
     /** Set when the highlighter stroke has been straightened by holding still. */
     private var straightLive = false
 
+    /** EMA state of the live stroke's mapped pressure (null = no stroke). */
+    private var smoothedPressure: Float? = null
+
     fun strokeBegin(pageId: String, point: InkPoint) {
         val s = _state.value
         straightLive = false
+        smoothedPressure = null
         val isHighlighter = s.tool == Tool.HIGHLIGHTER
         val config = s.penConfigs[s.tool] ?: PenConfig()
         currentStrokePageId = pageId
@@ -620,13 +624,15 @@ class EditorViewModel @Inject constructor(
                 PenType.BRUSH -> "PEN_BRUSH"
             }
         }
+        val mapped = mapPressure(point.p)
+        smoothedPressure = mapped
         liveStroke.value = StrokeDto(
             id = noteStore.newId(),
             tool = toolName,
             color = config.color,
             size = config.size,
             alpha = if (isHighlighter) (config.opacity * 255).toInt().coerceIn(20, 250) else 255,
-            points = listOf(point.copy(p = mapPressure(point.p)))
+            points = listOf(point.copy(p = mapped))
         )
     }
 
@@ -643,11 +649,18 @@ class EditorViewModel @Inject constructor(
             val dy = point.y - last.y
             if (dx * dx + dy * dy < 0.04f) return
         }
+        // Pressure Processing Engine: raw → normalize → threshold → curve →
+        // strength → width response, then EMA-smoothed against the previous
+        // point so cheap digitizers don't produce a jagged width.
+        val mapped = mapPressure(point.p)
+        val prev = smoothedPressure ?: mapped
+        val smoothed = com.nanote.app.input.PressureEngine.smooth(prev, mapped, _state.value.stylus)
+        smoothedPressure = smoothed
         // A fresh immutable instance per point: StateFlow is a value holder and
         // only emits on structural inequality, so mutating a shared list would
         // silently stop live drawing. The copy is a flat list of immutable
         // points and stays cheap for real stroke lengths.
-        liveStroke.value = cur.copy(points = cur.points + point.copy(p = mapPressure(point.p)))
+        liveStroke.value = cur.copy(points = cur.points + point.copy(p = smoothed))
     }
 
     fun strokeEnd() {
@@ -787,7 +800,9 @@ class EditorViewModel @Inject constructor(
         val s = _state.value
         val content = s.contents[pageId] ?: return
         val eraser = s.penConfigs[Tool.ERASER]
-        val radius = (eraser?.size ?: 14f) * 0.6f
+        // Universal eraser size from the stylus settings drives the radius;
+        // the per-tool size stays as the fallback.
+        val radius = (s.stylus.eraserSize.takeIf { it > 0f } ?: (eraser?.size ?: 14f) * 0.6f) * 0.6f
         val precise = eraser?.eraserMode == EraserMode.PRECISE
         if (erasePageId != null && erasePageId != pageId) endErase()
         if (precisePageId != null && precisePageId != pageId) endErase()
@@ -1993,10 +2008,16 @@ class EditorViewModel @Inject constructor(
     /** Tool active before the current one (updated on every real tool switch). */
     private var previousTool: Tool = Tool.PEN
 
+    /** One-shot requests from stylus button actions (e.g. open tool settings). */
+    private val _stylusActionTrigger = MutableStateFlow<String?>(null)
+    val stylusActionTrigger: StateFlow<String?> = _stylusActionTrigger.asStateFlow()
+    fun consumeStylusActionTrigger() { _stylusActionTrigger.value = null }
+
     /** Executes a stylus button action (see [com.nanote.app.data.StylusAction]). */
     fun executeStylusAction(action: String) {
         val s = _state.value
         when (action) {
+            com.nanote.app.data.StylusAction.NONE -> Unit
             com.nanote.app.data.StylusAction.TOGGLE_ERASER -> {
                 if (s.tool == Tool.ERASER) {
                     setTool(lastToolBeforeEraser.takeIf { it != Tool.ERASER } ?: Tool.PEN)
@@ -2013,7 +2034,40 @@ class EditorViewModel @Inject constructor(
             com.nanote.app.data.StylusAction.REDO -> redo()
             com.nanote.app.data.StylusAction.NEXT_PAGE -> turnPage(1)
             com.nanote.app.data.StylusAction.PREVIOUS_PAGE -> turnPage(-1)
+            // Universal Stylus System: direct tool + navigation actions.
+            com.nanote.app.data.StylusAction.TOOL_PEN -> setTool(Tool.PEN)
+            com.nanote.app.data.StylusAction.TOOL_PENCIL -> {
+                setPenType(PenType.PENCIL); setTool(Tool.PEN)
+            }
+            com.nanote.app.data.StylusAction.TOOL_FOUNTAIN -> {
+                setPenType(PenType.FOUNTAIN); setTool(Tool.PEN)
+            }
+            com.nanote.app.data.StylusAction.TOOL_BRUSH -> {
+                setPenType(PenType.BRUSH); setTool(Tool.PEN)
+            }
+            com.nanote.app.data.StylusAction.TOOL_HIGHLIGHTER -> setTool(Tool.HIGHLIGHTER)
+            com.nanote.app.data.StylusAction.TOOL_ERASER -> {
+                lastToolBeforeEraser = s.tool
+                setTool(Tool.ERASER)
+            }
+            com.nanote.app.data.StylusAction.TOOL_TEXT -> setTool(Tool.TEXT)
+            com.nanote.app.data.StylusAction.TOOL_SHAPES -> setTool(Tool.SHAPE)
+            com.nanote.app.data.StylusAction.ZOOM_IN -> zoomRequest(1.25f)
+            com.nanote.app.data.StylusAction.ZOOM_OUT -> zoomRequest(0.8f)
+            com.nanote.app.data.StylusAction.TOOL_SETTINGS -> _stylusActionTrigger.value = "TOOL_SETTINGS"
         }
+    }
+
+    /** Requests a relative zoom change from the screen's zoom state. */
+    private fun zoomRequest(factor: Float) {
+        _stylusActionTrigger.value = "ZOOM:$factor"
+    }
+
+    /** Switches the ballpoint/fountain/pencil/brush tip of the PEN tool. */
+    private fun setPenType(type: PenType) {
+        val s = _state.value
+        val config = s.penConfigs[Tool.PEN] ?: PenConfig()
+        setToolConfig(Tool.PEN, config.copy(penType = type))
     }
 
     /** Updates the persisted stylus settings (finger mode, actions…). */
@@ -2023,17 +2077,16 @@ class EditorViewModel @Inject constructor(
         viewModelScope.launch { settingsRepo.setStylusSettings(next) }
     }
 
-    /** Pressure mapping used for every new ink point (curve × strength). */
+    /**
+     * Pressure mapping used for every new ink point: normalize (pen's real
+     * range) → threshold → curve → strength → width response, with the live
+     * tilt widening the stroke when that profile option is on.
+     */
     fun mapPressure(raw: Float): Float {
         val stylus = _state.value.stylus
-        val p = raw.coerceIn(0f, 1f)
-        val curve = when (stylus.pressureCurve) {
-            com.nanote.app.data.PressureCurve.SOFT -> p * p * p
-            com.nanote.app.data.PressureCurve.FIRM -> Math.pow(p.toDouble(), 0.5).toFloat()
-            com.nanote.app.data.PressureCurve.LINEAR -> p
-            else -> p * p * (3f - 2f * p) // BALANCED (smoothstep)
-        }
-        return (curve * stylus.pressureStrength).coerceIn(0.02f, 1f)
+        val mapped = com.nanote.app.input.PressureEngine.mapPoint(raw, stylus)
+        val tilt = com.nanote.app.input.StylusInputMonitor.liveState.value.tilt
+        return com.nanote.app.input.PressureEngine.tiltBoost(mapped, tilt, stylus)
     }
 
     // ---------------- text & images ----------------
@@ -2134,6 +2187,14 @@ class EditorViewModel @Inject constructor(
     /** Images picked by the user that still have to be placed (in picking order). */
     val pendingImages: StateFlow<List<PendingImage>> = _pendingImages.asStateFlow()
 
+    /** Id of the image that was just auto-placed (the screen opens its panel). */
+    private val _autoPlacedImageId = MutableStateFlow<String?>(null)
+    val autoPlacedImageId: StateFlow<String?> = _autoPlacedImageId.asStateFlow()
+
+    fun consumeAutoPlacedImage() {
+        _autoPlacedImageId.value = null
+    }
+
     /** Live rectangle (page-local l,t,r,b) while dragging to place an image. */
     val livePlaceRect = MutableStateFlow<FloatArray?>(null)
 
@@ -2142,16 +2203,47 @@ class EditorViewModel @Inject constructor(
     private var placePageId: String? = null
     private var placeStart: InkPoint? = null
 
-    /** Copies every picked image into the notebook and queues it for placement. */
+    /**
+     * Copies every picked image into the notebook and places it immediately in
+     * the middle of the CURRENT page (cascade offsets when several images are
+     * picked at once). The last one is selected and [autoPlacedImageId] fires so
+     * the editor opens the appearance panel — the user sees the image on the
+     * page right away and can adjust opacity / borders / crop.
+     */
     fun importImages(uris: List<Uri>) {
         if (uris.isEmpty()) return
         viewModelScope.launch {
-            val pending = ArrayList(_pendingImages.value)
-            uris.forEach { uri ->
-                val res = noteStore.importImage(notebookId, uri) ?: return@forEach
-                pending += PendingImage(res.first, res.second[0], res.second[1])
+            val s = _state.value
+            val page = s.pages.getOrNull(s.currentPage) ?: return@launch
+            val images = ArrayList<ImageDto>()
+            var lastId: String? = null
+            uris.forEachIndexed { i, uri ->
+                val res = noteStore.importImage(notebookId, uri) ?: return@forEachIndexed
+                val (path, dims) = res
+                val srcW = dims[0].coerceAtLeast(1)
+                val srcH = dims[1].coerceAtLeast(1)
+                var w = (page.width * 0.62f).coerceAtMost(430f)
+                var h = w * srcH / srcW
+                if (h > page.height * 0.62f) {
+                    h = page.height * 0.62f
+                    w = h * srcW / srcH
+                }
+                val cascade = (i % 4) * 26f
+                val img = ImageDto(
+                    id = noteStore.newId(),
+                    x = ((page.width - w) / 2f + cascade).coerceIn(0f, (page.width - w).coerceAtLeast(0f)),
+                    y = ((page.height - h) / 2f + cascade).coerceIn(0f, (page.height - h).coerceAtLeast(0f)),
+                    w = w, h = h, path = path
+                )
+                images += img
+                lastId = img.id
             }
-            _pendingImages.value = pending
+            if (images.isEmpty()) return@launch
+            commit(UndoOp.ContentAdded(page.id, images = images))
+            _state.update { it.copy(selection = setOf(lastId!!), selectedPageId = page.id) }
+            _autoPlacedImageId.value = lastId
+            // Legacy tap-to-place queue is no longer used when auto-placing.
+            _pendingImages.value = emptyList()
         }
     }
 

@@ -78,6 +78,7 @@ fun EditorScreen(
     val saveState by vm.saveState.collectAsStateWithLifecycle()
     val handwritingBusy by vm.handwritingBusy.collectAsStateWithLifecycle()
     val pendingImages by vm.pendingImages.collectAsStateWithLifecycle()
+    val autoPlacedImageId by vm.autoPlacedImageId.collectAsStateWithLifecycle()
 
     // NaNote Translation Engine — floating popup over the document.
     com.nanote.app.ui.translation.TranslationPopupHost(
@@ -155,6 +156,18 @@ fun EditorScreen(
     var cropBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
     var cropTarget by remember { mutableStateOf<com.nanote.app.domain.ImageDto?>(null) }
 
+    // An image that was just auto-placed gets selected + its settings panel
+    // opens immediately (opacity / border / crop live on the page).
+    androidx.compose.runtime.LaunchedEffect(autoPlacedImageId) {
+        val id = autoPlacedImageId ?: return@LaunchedEffect
+        val s = vm.state.value
+        if (s.selection == setOf(id)) {
+            vm.beginImageEdit()
+            imagePanelOpen = true
+            vm.consumeAutoPlacedImage()
+        }
+    }
+
     val failedMsg = stringResource(R.string.failed)
 
     val callbacks = remember(vm) {
@@ -219,7 +232,7 @@ fun EditorScreen(
                     android.widget.Toast.LENGTH_SHORT
                 ).show()
             } else {
-                com.nanote.app.learning.StudyInputBuffer.push(text, state.notebook?.title)
+                com.nanote.app.learning.StudyInputBuffer.pushText(text, state.notebook?.title)
                 onOpenStudyGenerate()
             }
         }
@@ -339,6 +352,31 @@ fun EditorScreen(
             }
             vm.executeStylusAction(action)
         }
+    }
+
+    // One-shot requests raised by stylus button actions (zoom, tool settings).
+    var toolSettingsRequest by androidx.compose.runtime.mutableIntStateOf(0)
+    val stylusTrigger by vm.stylusActionTrigger.collectAsStateWithLifecycle()
+    val stylusHostView = androidx.compose.ui.platform.LocalView.current
+    androidx.compose.runtime.LaunchedEffect(stylusTrigger) {
+        val trig = stylusTrigger ?: return@LaunchedEffect
+        when {
+            trig == "TOOL_SETTINGS" -> {
+                dockCollapsed = false
+                toolSettingsRequest++
+            }
+            trig.startsWith("ZOOM:") -> {
+                val factor = trig.removePrefix("ZOOM:").toFloatOrNull() ?: return@LaunchedEffect
+                zoom.zoomBy(
+                    factor,
+                    androidx.compose.ui.geometry.Offset(
+                        stylusHostView.width / 2f,
+                        stylusHostView.height / 2f
+                    )
+                )
+            }
+        }
+        vm.consumeStylusActionTrigger()
     }
 
     val aiApp = AiApps.byPackage(state.aiAppPackage)
@@ -601,6 +639,7 @@ fun EditorScreen(
                         zoom = zoom,
                         collapsed = dockCollapsed,
                         atTop = state.toolbarAtTop,
+                        settingsRequest = toolSettingsRequest,
                         onCollapseChange = { dockCollapsed = it },
                         onSelectTool = vm::setTool,
                         onConfigChange = vm::setToolConfig,

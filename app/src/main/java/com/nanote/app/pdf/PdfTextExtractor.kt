@@ -102,7 +102,8 @@ class PdfTextExtractor @Inject constructor(
                     var topY = Float.MAX_VALUE
                     var bottomY = -Float.MAX_VALUE
                     fun flush() {
-                        val word = current.toString().trim()
+                        val raw = current.toString().trim()
+                        val word = normalizeRtlWord(raw)
                         if (word.isNotEmpty() && startX >= 0f) {
                             // Small horizontal padding so the band visually
                             // covers the glyphs (advance widths exclude side bearings).
@@ -211,5 +212,47 @@ class PdfTextExtractor @Inject constructor(
             if (c in '\u0590'..'\u08FF' || c in '\uFB50'..'\uFDFF' || c in '\uFE70'..'\uFEFF') rtl++
         }
         return rtl * 2 >= text.length
+    }
+
+    /**
+     * Arabic PDFs usually store the shaped presentation forms (U+FB50..U+FDFF,
+     * U+FE70..U+FEFF) in VISUAL order — the left-most glyph first — so the raw
+     * word text reads backwards. When presentation forms are present:
+     *   1. fold them to the standard base letters (NFKC), and
+     *   2. reverse the run (keeping combining marks attached to their base) so
+     *      the word is in logical reading order.
+     * PDFs that already emit base letters in logical order pass through
+     * untouched, so this can never break a correct document.
+     */
+    internal fun normalizeRtlWord(raw: String): String {
+        if (raw.isEmpty()) return raw
+        val hasPresentation = raw.any {
+            it in '\uFB50'..'\uFDFF' || it in '\uFE70'..'\uFEFF'
+        }
+        if (!hasPresentation) return raw
+        val base = java.text.Normalizer.normalize(raw, java.text.Normalizer.Form.NFKC)
+        val nonSpace = base.filterNot { it.isWhitespace() }
+        val rtlCount = nonSpace.count {
+            it in '\u0590'..'\u08FF' || it in '\uFB50'..'\uFDFF' || it in '\uFE70'..'\uFEFF'
+        }
+        return if (rtlCount * 2 >= nonSpace.length) reverseKeepingMarks(base) else base
+    }
+
+    /** Reverses the string while combining marks stay on their base letter. */
+    private fun reverseKeepingMarks(text: String): String {
+        val groups = ArrayList<String>()
+        var i = 0
+        while (i < text.length) {
+            val cp = text.codePointAt(i)
+            val chunk = text.substring(i, i + Character.charCount(cp))
+            val isMark = Character.getType(cp) == Character.NON_SPACING_MARK.toInt()
+            if (isMark && groups.isNotEmpty()) {
+                groups[groups.size - 1] += chunk
+            } else {
+                groups.add(chunk)
+            }
+            i += Character.charCount(cp)
+        }
+        return groups.reversed().joinToString("")
     }
 }

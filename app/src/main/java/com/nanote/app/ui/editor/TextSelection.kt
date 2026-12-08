@@ -74,6 +74,26 @@ data class TextSelection(
 
     fun withStart(idx: Int): TextSelection = copy(startIndex = idx.coerceIn(0, words.size - 1))
     fun withEnd(idx: Int): TextSelection = copy(endIndex = idx.coerceIn(0, words.size - 1))
+
+    /**
+     * True when the selected words are (mostly) Arabic/Hebrew — i.e. the line
+     * reads right-to-left, so word 0 is the RIGHT-most word. The selection
+     * handles anchor on the reading-order edges: for RTL the start handle sits
+     * on the right, the end handle on the left.
+     */
+    val isRtl: Boolean
+        get() {
+            val sel = if (words.isEmpty()) words else selectedWords
+            if (sel.isEmpty()) return false
+            var rtl = 0
+            sel.forEach { w ->
+                for (c in w.text) {
+                    if (c in '\u0590'..'\u08FF' || c in '\uFB50'..'\uFDFF' || c in '\uFE70'..'\uFEFF') rtl++
+                }
+            }
+            val chars = sel.sumOf { it.text.length }.coerceAtLeast(1)
+            return rtl * 2 >= chars
+        }
 }
 
 /** Geometry helpers for word lists. */

@@ -155,18 +155,55 @@ object StylusAction {
     const val REDO = "REDO"
     const val NEXT_PAGE = "NEXT_PAGE"
     const val PREVIOUS_PAGE = "PREVIOUS_PAGE"
+    // Universal Stylus System: direct tool + navigation actions.
+    const val TOOL_PEN = "TOOL_PEN"
+    const val TOOL_PENCIL = "TOOL_PENCIL"
+    const val TOOL_FOUNTAIN = "TOOL_FOUNTAIN"
+    const val TOOL_BRUSH = "TOOL_BRUSH"
+    const val TOOL_HIGHLIGHTER = "TOOL_HIGHLIGHTER"
+    const val TOOL_ERASER = "TOOL_ERASER"
+    const val TOOL_TEXT = "TOOL_TEXT"
+    const val TOOL_SHAPES = "TOOL_SHAPES"
+    const val ZOOM_IN = "ZOOM_IN"
+    const val ZOOM_OUT = "ZOOM_OUT"
+    const val TOOL_SETTINGS = "TOOL_SETTINGS"
 
-    val ALL = listOf(NONE, TOGGLE_ERASER, TOGGLE_PEN, PREVIOUS_TOOL, LASER, LASSO, UNDO, REDO, NEXT_PAGE, PREVIOUS_PAGE)
+    val ALL = listOf(
+        NONE, TOGGLE_ERASER, TOGGLE_PEN, PREVIOUS_TOOL, LASER, LASSO, UNDO, REDO,
+        NEXT_PAGE, PREVIOUS_PAGE, TOOL_PEN, TOOL_PENCIL, TOOL_FOUNTAIN, TOOL_BRUSH,
+        TOOL_HIGHLIGHTER, TOOL_ERASER, TOOL_TEXT, TOOL_SHAPES, ZOOM_IN, ZOOM_OUT, TOOL_SETTINGS
+    )
 }
 
 /** Pressure response curves for the stylus. */
-object PressureCurve { const val SOFT = "SOFT"; const val BALANCED = "BALANCED"; const val FIRM = "FIRM"; const val LINEAR = "LINEAR" }
+object PressureCurve {
+    const val SOFT = "SOFT"; const val BALANCED = "BALANCED"; const val FIRM = "FIRM"
+    const val LINEAR = "LINEAR"; const val CUSTOM = "CUSTOM"
+}
 
 /** What a single finger does on the canvas. */
 object FingerAction { const val DRAW = "DRAW"; const val SCROLL = "SCROLL"; const val IGNORE = "IGNORE" }
 
+/** What two fingers do on the canvas. */
+object TwoFingerAction {
+    const val ZOOM_PAN = "ZOOM_PAN"; const val ZOOM_ONLY = "ZOOM_ONLY"; const val PAN_ONLY = "PAN_ONLY"
+}
+
 /** Palm-rejection strategies (what happens while the stylus is in range / in use). */
-object PalmRejection { const val OFF = "OFF"; const val BALANCED = "BALANCED"; const val STRICT = "STRICT" }
+object PalmRejection {
+    const val OFF = "OFF"; const val BALANCED = "BALANCED"; const val STRICT = "STRICT"
+    /** Hardware-aware: fingers are drawing-blocked whenever the pen is in range. */
+    const val AUTO = "AUTO"
+}
+
+/** A user-created stylus profile (full tunable payload). */
+@Serializable
+data class StylusProfile(
+    val id: String,
+    val name: String,
+    /** Payload — nested custom profiles are intentionally empty. */
+    val settings: StylusSettings = StylusSettings()
+)
 
 /** Stylus & input preferences (buttons, pressure, finger behaviour, profiles). */
 @Serializable
@@ -182,9 +219,46 @@ data class StylusSettings(
     val pressureStrength: Float = 1f,
     val fingerAction: String = FingerAction.SCROLL,
     val palmRejection: String = PalmRejection.BALANCED,
-    /** Active built-in profile (WRITING / DRAWING / STUDY / PRESENTATION / CUSTOM). */
-    val profile: String = "WRITING"
+    /** Active built-in profile (WRITING / DRAWING / STUDY / PRESENTATION / CUSTOM:<id>). */
+    val profile: String = "WRITING",
+    // ---- Universal Stylus System: pressure engine ----
+    /** Raw pressure floor — everything below maps to 0 (light palm drift). */
+    val pressureMin: Float = 0f,
+    /** Raw pressure ceiling — auto-learned from the observed maximum. */
+    val pressureMax: Float = 1f,
+    /** A stroke only starts above this normalized pressure. */
+    val pressureThreshold: Float = 0.02f,
+    /** EMA smoothing factor (0 = raw, 0.9 = very smooth). */
+    val pressureSmoothing: Float = 0.3f,
+    /** How strongly pressure modulates the stroke width (0 = constant). */
+    val widthResponse: Float = 1f,
+    /** How strongly pressure modulates the stroke opacity (0 = off). */
+    val opacityResponse: Float = 0f,
+    /** CUSTOM curve exponent (1 = linear, <1 firmer, >1 softer). */
+    val customCurveGamma: Float = 1.6f,
+    // ---- tilt ----
+    /** Tilt widens the stroke like a wide marker held flat. */
+    val tiltWidth: Boolean = false,
+    /** Tilt adds pencil-style shading (opacity). */
+    val tiltShading: Boolean = false,
+    val tiltSensitivity: Float = 1f,
+    // ---- hover ----
+    /** Show the pen position ring while hovering above the glass. */
+    val hoverCursor: Boolean = true,
+    /** Previews the active tool size inside the hover ring. */
+    val hoverSizePreview: Boolean = true,
+    val hoverCursorOpacity: Float = 0.45f,
+    // ---- eraser ----
+    /** Eraser radius (page points). */
+    val eraserSize: Float = 22f,
+    // ---- two fingers ----
+    val twoFingerAction: String = TwoFingerAction.ZOOM_PAN,
+    // ---- custom profiles ----
+    val customProfiles: List<StylusProfile> = emptyList()
 ) {
+    /** Payload copy for storing a profile (nested profiles are dropped). */
+    fun payload(): StylusSettings = copy(customProfiles = emptyList(), profile = "CUSTOM")
+
     companion object {
         /** Built-in profiles: name to settings. */
         val PROFILES: List<Pair<String, StylusSettings>> = listOf(
@@ -192,7 +266,8 @@ data class StylusSettings(
             "DRAWING" to StylusSettings(
                 primaryAction = StylusAction.LASSO, doublePressAction = StylusAction.NONE,
                 secondaryAction = StylusAction.UNDO, pressureCurve = PressureCurve.SOFT,
-                fingerAction = FingerAction.SCROLL, palmRejection = PalmRejection.STRICT, profile = "DRAWING"
+                fingerAction = FingerAction.SCROLL, palmRejection = PalmRejection.STRICT, profile = "DRAWING",
+                widthResponse = 1.5f, tiltWidth = true
             ),
             "STUDY" to StylusSettings(
                 primaryAction = StylusAction.TOGGLE_ERASER, doublePressAction = StylusAction.TOGGLE_PEN,
@@ -205,6 +280,14 @@ data class StylusSettings(
                 fingerAction = FingerAction.IGNORE, profile = "PRESENTATION"
             )
         )
+
+        fun profileLabelRes(name: String): Int = when {
+            name == "WRITING" -> com.nanote.app.R.string.profile_writing
+            name == "DRAWING" -> com.nanote.app.R.string.profile_drawing
+            name == "STUDY" -> com.nanote.app.R.string.profile_study
+            name == "PRESENTATION" -> com.nanote.app.R.string.profile_presentation
+            else -> com.nanote.app.R.string.profile_custom
+        }
     }
 }
 

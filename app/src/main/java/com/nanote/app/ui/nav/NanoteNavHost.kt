@@ -32,6 +32,8 @@ object Routes {
     const val STUDY_PRACTICE = "study_practice/{deckId}"
     const val STUDY_REVIEW = "study_review/{deckId}"
     const val STUDY_SELFTEST = "study_selftest"
+    const val STYLUS_SETTINGS = "stylus_settings"
+    const val STYLUS_TEST = "stylus_test"
     fun editor(id: String) = "editor/$id"
     fun studyDeck(id: Long) = "study_deck/$id"
     fun studyPractice(id: Long) = "study_practice/$id"
@@ -64,8 +66,18 @@ fun NanoteApp() {
         composable(Routes.SETTINGS) {
             SettingsScreen(
                 onBack = { nav.popBackStack() },
-                onOpenTranslationSettings = { nav.navigate(Routes.TRANSLATION_SETTINGS) }
+                onOpenTranslationSettings = { nav.navigate(Routes.TRANSLATION_SETTINGS) },
+                onOpenStylusSettings = { nav.navigate(Routes.STYLUS_SETTINGS) }
             )
+        }
+        composable(Routes.STYLUS_SETTINGS) {
+            com.nanote.app.ui.settings.StylusSettingsScreen(
+                onBack = { nav.popBackStack() },
+                onOpenTest = { nav.navigate(Routes.STYLUS_TEST) }
+            )
+        }
+        composable(Routes.STYLUS_TEST) {
+            com.nanote.app.ui.settings.StylusTestScreen(onBack = { nav.popBackStack() })
         }
         composable(Routes.TRANSLATION_SETTINGS) {
             TranslationSettingsScreen(

@@ -38,7 +38,9 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -269,6 +271,10 @@ fun NoteCanvas(
     val livePlaceRect by live.livePlaceRect.collectAsState()
     val livePlacePage by live.livePlacePage.collectAsState()
     val pendingImageCount = pendingImages.size
+    // Universal Stylus System: live pen state (hover position, tilt, eraser…)
+    // from the passive event monitor — powers the hover cursor.
+    val stylusLive by com.nanote.app.input.StylusInputMonitor.liveState.collectAsState()
+    var canvasPosInWindow by remember { mutableStateOf(Offset.Zero) }
     // Laser pointer (drawn here, never in an overlay that could intercept gestures).
     val laserTrail by live.laserTrail.collectAsState()
     val laserDrawing by live.laserDrawing.collectAsState()
@@ -389,6 +395,11 @@ fun NoteCanvas(
                 canvasSize = it
                 zoom.updateViewport(it)
             }
+            .onGloballyPositioned {
+                // Hover events arrive in window coordinates — remember where
+                // this canvas sits so the hover cursor can be drawn locally.
+                canvasPosInWindow = it.positionInWindow()
+            }
             .onPreviewKeyEvent { event ->
                 // Hardware keyboard page navigation.
                 if (event.type == androidx.compose.ui.input.key.KeyEventType.KeyUp) {
@@ -417,15 +428,18 @@ fun NoteCanvas(
                     val isMouse = down.type == PointerType.Mouse
                     val isFinger = !isStylus && !isMouse && !isPenEraser
                     // Finger drawing is gated by palm rejection: STRICT keeps
-                    // drawing stylus-only; BALANCED ignores fingers while the
-                    // stylus is (or was very recently) in use; OFF always lets
-                    // the configured finger mode apply. Real device events
-                    // decide "stylus in use", not device names.
+                    // drawing stylus-only; AUTO blocks fingers whenever the pen
+                    // is in range (hover included) with a short grace period;
+                    // BALANCED ignores fingers while the stylus is (or was very
+                    // recently) in use; OFF always lets the configured finger
+                    // mode apply. Real device events decide "stylus in use",
+                    // not device names.
                     val fingerCanDraw = isFinger && !stylusOnly &&
                         fingerAction != FingerActionSettings.IGNORE &&
                         when (palmRejection) {
                             PalmRejection.OFF -> true
                             PalmRejection.BALANCED -> !StylusInputMonitor.stylusActiveRecently()
+                            PalmRejection.AUTO -> !StylusInputMonitor.stylusActiveRecently(4000L)
                             else -> false // STRICT: only the stylus draws
                         }
                     val canDraw = isStylus || isMouse || isPenEraser || fingerCanDraw
@@ -739,10 +753,15 @@ fun NoteCanvas(
                                 val prevSpread = (a.previousPosition - b.previousPosition).getDistance()
                                 val curCentroid = (a.position + b.position) / 2f
                                 val prevCentroid = (a.previousPosition + b.previousPosition) / 2f
-                                if (prevSpread > 1f) {
+                                // Two-finger behaviour from the stylus settings:
+                                // zoom+pan (default), zoom only, or pan only.
+                                val two = st.value.stylus.twoFingerAction
+                                if (two != com.nanote.app.data.TwoFingerAction.PAN_ONLY && prevSpread > 1f) {
                                     zoom.zoomBy(curSpread / prevSpread, curCentroid)
                                 }
-                                zoom.panBy(curCentroid - prevCentroid)
+                                if (two != com.nanote.app.data.TwoFingerAction.ZOOM_ONLY) {
+                                    zoom.panBy(curCentroid - prevCentroid)
+                                }
                                 lastPos = curCentroid
                             }
                             continue
@@ -1149,6 +1168,52 @@ fun NoteCanvas(
                         }
                     }
                 }
+            }
+        }
+
+        // Universal Stylus System: hover cursor — a soft ring that follows the
+        // pen while it floats above the glass. It previews the active tool's
+        // size (or the eraser radius) at the exact landing position and never
+        // intercepts events. Screen coordinates (canvas-local).
+        val ls = stylusLive
+        val hoverCfg = st.value.stylus
+        if (ls.hover && hoverCfg.hoverCursor) {
+            val localX = ls.hoverX - canvasPosInWindow.x
+            val localY = ls.hoverY - canvasPosInWindow.y
+            if (localX >= 0f && localY >= 0f && localX <= size.width && localY <= size.height) {
+                val center = Offset(localX, localY)
+                val alpha = hoverCfg.hoverCursorOpacity.coerceIn(0.05f, 1f)
+                val isEraserTool = st.value.tool == Tool.ERASER || ls.eraser
+                val radiusPx = if (hoverCfg.hoverSizePreview) {
+                    if (isEraserTool) {
+                        hoverCfg.eraserSize * 0.6f * zoom.scale
+                    } else {
+                        val cfg = st.value.penConfigs[st.value.tool]
+                        (cfg?.size ?: 2.4f) * 0.6f * zoom.scale
+                    }
+                } else {
+                    9.dp.toPx()
+                }
+                // inner disc for very small previews
+                if (radiusPx > 2.5.dp.toPx()) {
+                    drawCircle(
+                        color = Color.White.copy(alpha = alpha * 0.35f),
+                        radius = radiusPx,
+                        center = center,
+                        style = Stroke(width = 1.5.dp.toPx() * 0.5f)
+                    )
+                    drawCircle(
+                        color = Color(0xFF2563EB).copy(alpha = alpha),
+                        radius = radiusPx,
+                        center = center,
+                        style = Stroke(width = 2.dp.toPx() * 0.5f)
+                    )
+                }
+                drawCircle(
+                    color = Color(0xFF2563EB).copy(alpha = alpha),
+                    radius = 3.dp.toPx() * 0.5f,
+                    center = center
+                )
             }
         }
     }

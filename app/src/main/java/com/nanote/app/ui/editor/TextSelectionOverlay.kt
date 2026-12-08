@@ -125,10 +125,19 @@ fun TextSelectionOverlay(
             }
 
             // ---- handles ----
+            // RTL (Arabic) lines read right-to-left: word 0 is the RIGHT-most
+            // word, so the START handle anchors on the right edge of the first
+            // word and the END handle on the left edge of the last one.
+            // (Anchoring them like LTR put both handles INSIDE the selection
+            // and made dragging jump to unrelated words.)
             val firstWord = sel.words[sel.lo]
             val lastWord = sel.words[sel.hi]
+            val rtl = sel.isRtl
             SelectionHandle(
-                anchorContent = Offset(firstWord.x0, firstWord.lineBottom),
+                anchorContent = Offset(
+                    if (rtl) firstWord.x1 else firstWord.x0,
+                    firstWord.lineBottom
+                ),
                 pageTop = pageTop,
                 pageLeft = pageLeft,
                 zoom = zoom,
@@ -137,8 +146,12 @@ fun TextSelectionOverlay(
                 onDragEnd = onHandleDragEnd
             )
             SelectionHandle(
-                anchorContent = Offset(lastWord.x1, lastWord.lineBottom),
+                anchorContent = Offset(
+                    if (rtl) lastWord.x0 else lastWord.x1,
+                    lastWord.lineBottom
+                ),
                 pageTop = pageTop,
+                pageLeft = pageLeft,
                 zoom = zoom,
                 label = stringResource(R.string.selection_end_handle),
                 onDrag = { x, y -> onHandleDrag(false, x, y) },
@@ -290,7 +303,11 @@ private fun SelectionHandle(
                         (fingerCenter.x - zoom.offset.x) / zoom.scale,
                         (fingerCenter.y - zoom.offset.y) / zoom.scale
                     )
-                    currentDrag(content.x, content.y - pageTop)
+                    // Page-LOCAL coordinates: on side-by-side (paged) layouts the
+                    // page's left offset must be subtracted, otherwise the drag
+                    // targets words on a neighbouring part of the line and the
+                    // selection "jumps to random text".
+                    currentDrag(content.x - pageLeft, content.y - pageTop)
                 }
             }
     ) {

@@ -27,6 +27,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -129,12 +130,12 @@ class SettingsEditorViewModel @Inject constructor(
 fun SettingsScreen(
     onBack: () -> Unit,
     onOpenTranslationSettings: () -> Unit = {},
+    onOpenStylusSettings: () -> Unit = {},
     sharedSettings: SettingsViewModel = hiltViewModel(),
     vm: SettingsEditorViewModel = hiltViewModel()
 ) {
     val settings by sharedSettings.settings.collectAsStateWithLifecycle()
     val editorPrefs by vm.editorPrefs.collectAsStateWithLifecycle()
-    val stylus by vm.stylus.collectAsStateWithLifecycle()
     val context = androidx.compose.ui.platform.LocalContext.current
     val storageBytes by androidx.compose.runtime.produceState<Long?>(initialValue = null) { value = vm.storageBytes() }
 
@@ -451,7 +452,7 @@ fun SettingsScreen(
             )
             HorizontalDivider(Modifier.padding(vertical = 8.dp))
 
-            // ---- Stylus & input ----
+            // ---- Stylus & input (Universal Stylus Settings screen) ----
             Text(
                 stringResource(R.string.stylus_settings),
                 style = MaterialTheme.typography.titleMedium,
@@ -459,73 +460,39 @@ fun SettingsScreen(
                 modifier = Modifier.padding(vertical = 12.dp)
             )
             val devices = remember { com.nanote.app.input.StylusInputMonitor.stylusDevices() }
-            Text(
-                if (devices.isEmpty()) stringResource(R.string.no_stylus)
-                else devices.joinToString(" · ") { it.name },
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Text(stringResource(R.string.stylus_profile), style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(top = 8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                com.nanote.app.data.StylusSettings.PROFILES.forEach { (name, _) ->
-                    val labelRes = when (name) {
-                        "WRITING" -> R.string.profile_writing
-                        "DRAWING" -> R.string.profile_drawing
-                        "STUDY" -> R.string.profile_study
-                        "PRESENTATION" -> R.string.profile_presentation
-                        else -> R.string.profile_custom
+            androidx.compose.material3.Surface(
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                onClick = onOpenStylusSettings,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp)
+                ) {
+                    androidx.compose.material3.Icon(
+                        Icons.Rounded.Edit,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Column(Modifier.weight(1f)) {
+                        Text(stringResource(R.string.stylus_universal_settings), style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            if (devices.isEmpty()) stringResource(R.string.no_stylus)
+                            else devices.joinToString(" · ") { it.name ?: "" },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
+                        )
                     }
-                    FilterChip(selected = stylus.profile == name, onClick = { vm.applyProfile(name) }, label = { Text(stringResource(labelRes)) })
-                }
-                if (stylus.profile == "CUSTOM") {
-                    FilterChip(selected = true, onClick = {}, label = { Text(stringResource(R.string.profile_custom)) })
-                }
-            }
-            StylusActionRow(stringResource(R.string.stylus_primary_button), stylus.primaryAction) { a -> vm.setStylus { it.copy(primaryAction = a) } }
-            StylusActionRow(stringResource(R.string.stylus_double_press), stylus.doublePressAction) { a -> vm.setStylus { it.copy(doublePressAction = a) } }
-            StylusActionRow(stringResource(R.string.stylus_secondary_button), stylus.secondaryAction) { a -> vm.setStylus { it.copy(secondaryAction = a) } }
-            Text(stringResource(R.string.pressure_curve), style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(top = 6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(com.nanote.app.data.PressureCurve.SOFT, com.nanote.app.data.PressureCurve.BALANCED, com.nanote.app.data.PressureCurve.FIRM, com.nanote.app.data.PressureCurve.LINEAR).forEach { c ->
-                    FilterChip(selected = stylus.pressureCurve == c, onClick = { vm.setStylus { it.copy(pressureCurve = c) } }, label = { Text(c) })
+                    Text(
+                        stringResource(R.string.open),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary
+                    )
                 }
             }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(stringResource(R.string.pressure_strength), Modifier.width(140.dp))
-                Slider(
-                    value = stylus.pressureStrength,
-                    onValueChange = { vm.setStylus { st -> st.copy(pressureStrength = it) } },
-                    valueRange = 0.25f..2f
-                )
-                Text("%.1f".format(stylus.pressureStrength), Modifier.width(36.dp), style = MaterialTheme.typography.labelMedium)
-            }
-            Text(stringResource(R.string.finger_behaviour), style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(top = 6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(
-                    com.nanote.app.data.FingerAction.DRAW to R.string.finger_draw,
-                    com.nanote.app.data.FingerAction.SCROLL to R.string.finger_scroll,
-                    com.nanote.app.data.FingerAction.IGNORE to R.string.finger_ignore
-                ).forEach { (f, label) ->
-                    FilterChip(selected = stylus.fingerAction == f, onClick = { vm.setStylus { it.copy(fingerAction = f) } }, label = { Text(stringResource(label)) })
-                }
-            }
-            Text(stringResource(R.string.palm_rejection), style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(top = 6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(
-                    com.nanote.app.data.PalmRejection.OFF to R.string.palm_off,
-                    com.nanote.app.data.PalmRejection.BALANCED to R.string.palm_balanced,
-                    com.nanote.app.data.PalmRejection.STRICT to R.string.palm_strict
-                ).forEach { (pr, label) ->
-                    FilterChip(selected = stylus.palmRejection == pr, onClick = { vm.setStylus { it.copy(palmRejection = pr) } }, label = { Text(stringResource(label)) })
-                }
-            }
-            Text(
-                stringResource(R.string.finger_palm_note),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            // Live stylus diagnostics: pressure / tilt / hover while writing here.
-            StylusTestPad()
             HorizontalDivider(Modifier.padding(vertical = 8.dp))
 
             Text(
@@ -633,107 +600,3 @@ private fun SwitchRow(
     }
 }
 
-/** One stylus button row with an action chooser. */
-@Composable
-private fun StylusActionRow(title: String, current: String, onPick: (String) -> Unit) {
-    var open by remember { mutableStateOf(false) }
-    val labels = com.nanote.app.data.StylusAction.ALL.associateWith { a ->
-        when (a) {
-            com.nanote.app.data.StylusAction.TOGGLE_ERASER -> stringResource(R.string.action_toggle_eraser)
-            com.nanote.app.data.StylusAction.TOGGLE_PEN -> stringResource(R.string.action_toggle_pen)
-            com.nanote.app.data.StylusAction.PREVIOUS_TOOL -> stringResource(R.string.action_previous_tool)
-            com.nanote.app.data.StylusAction.LASER -> stringResource(R.string.laser_pointer)
-            com.nanote.app.data.StylusAction.LASSO -> stringResource(R.string.lasso)
-            com.nanote.app.data.StylusAction.UNDO -> stringResource(R.string.undo)
-            com.nanote.app.data.StylusAction.REDO -> stringResource(R.string.redo)
-            com.nanote.app.data.StylusAction.NEXT_PAGE -> stringResource(R.string.next_page)
-            com.nanote.app.data.StylusAction.PREVIOUS_PAGE -> stringResource(R.string.previous_page)
-            else -> stringResource(R.string.action_none)
-        }
-    }
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-        Box {
-            androidx.compose.material3.OutlinedButton(onClick = { open = true }) {
-                Text(labels[current] ?: "", maxLines = 1)
-            }
-            DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-                com.nanote.app.data.StylusAction.ALL.forEach { a ->
-                    DropdownMenuItem(text = { Text(labels[a] ?: "") }, onClick = { open = false; onPick(a) })
-                }
-            }
-        }
-    }
-}
-
-/**
- * Interactive stylus diagnostics: draw here with the stylus and watch the
- * live pressure graph. Only values actually reported by the device are shown.
- */
-@Composable
-private fun StylusTestPad() {
-    val history = remember { androidx.compose.runtime.mutableStateListOf<Float>() }
-    var live by remember { mutableStateOf("—") }
-    // Hover / tilt / eraser change without touches, so they are polled a few
-    // times a second while this pad is visible (and only then).
-    var hoverInfo by remember { mutableStateOf("") }
-    androidx.compose.runtime.LaunchedEffect(Unit) {
-        val mon = com.nanote.app.input.StylusInputMonitor
-        while (true) {
-            hoverInfo = "hover: ${if (mon.hover) "yes" else "no"}  " +
-                "tilt: %.0f°".format(Math.toDegrees(mon.tilt.toDouble())) +
-                "  eraser: ${if (mon.eraser) "yes" else "no"}"
-            kotlinx.coroutines.delay(100)
-        }
-    }
-    Column {
-        Text(stringResource(R.string.stylus_test), style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(vertical = 4.dp))
-        Text(live, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(Modifier.height(6.dp))
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height(120.dp)
-                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
-        ) {
-            androidx.compose.foundation.Canvas(
-                Modifier
-                    .fillMaxSize()
-                    .pointerInput(Unit) {
-                        awaitEachGesture {
-                            val down = awaitFirstDown(requireUnconsumed = false)
-                            history.clear()
-                            history.add(down.pressure)
-                            live = "p = %.2f".format(down.pressure)
-                            while (true) {
-                                val event = awaitPointerEvent()
-                                val change = event.changes.firstOrNull() ?: break
-                                if (!change.pressed) break
-                                history.add(change.pressure)
-                                if (history.size > 400) history.removeAt(0)
-                                live = "p = %.2f".format(change.pressure)
-                            }
-                        }
-                    }
-            ) {
-                if (history.isNotEmpty()) {
-                    val step = size.width / 400f
-                    var x = size.width - history.size * step
-                    val path = androidx.compose.ui.graphics.Path()
-                    history.forEachIndexed { i, pr ->
-                        val y = size.height * (1f - pr.coerceIn(0f, 1f))
-                        if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
-                        x += step
-                    }
-                    drawPath(path, androidx.compose.ui.graphics.Color(0xFF2563EB), style = androidx.compose.ui.graphics.drawscope.Stroke(3f))
-                }
-            }
-            Text(
-                hoverInfo,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp)
-            )
-        }
-    }
-}

@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -250,7 +252,10 @@ private fun SourcePhase(
                         Spacer(Modifier.width(8.dp))
                         Text(
                             state.importedName
-                                ?: stringResource(R.string.study_pick_file)
+                                ?: state.importedUri?.lastPathSegment
+                                ?: stringResource(R.string.study_pick_file),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                     Text(
@@ -296,6 +301,11 @@ private fun SourcePhase(
     }
 }
 
+/**
+ * Searchable, scrollable list of the user's notebooks (max-height, custom
+ * scrollbar-free) — much more discoverable than a one-line dropdown, and it
+ * shows page count + last-modified for every source.
+ */
 @Composable
 private fun NotebookPicker(
     emptyText: String,
@@ -308,26 +318,78 @@ private fun NotebookPicker(
         HintCard(emptyText)
         return
     }
-    var open by remember { mutableStateOf(false) }
-    val selected = items.firstOrNull { it.id == selectedId }
-    ExposedDropdownMenuBox(expanded = open, onExpandedChange = { open = it }) {
-        OutlinedTextField(
-            value = selected?.title ?: "",
-            onValueChange = {},
-            readOnly = true,
-            label = { Text(label) },
-            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(open) },
-            modifier = Modifier.fillMaxWidth().menuAnchor()
-        )
-        ExposedDropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            items.forEach { nb ->
-                DropdownMenuItem(
-                    text = { Text(nb.title) },
-                    onClick = {
-                        open = false
-                        onSelect(nb.id)
+    var query by remember { mutableStateOf("") }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (items.size > 5) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                label = { Text(stringResource(R.string.study_filter_sources)) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+        val filtered = remember(items, query) {
+            if (query.isBlank()) items
+            else items.filter { it.title.contains(query, ignoreCase = true) }
+        }
+        if (filtered.isEmpty()) {
+            HintCard(emptyText)
+            return@Column
+        }
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 320.dp)
+            ) {
+                items(filtered.size) { i ->
+                    val nb = filtered[i]
+                    val selected = nb.id == selectedId
+                    Surface(
+                        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                        shape = RoundedCornerShape(10.dp),
+                        onClick = { onSelect(if (selected) null else nb.id) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp)
+                        ) {
+                            if (selected) {
+                                Icon(
+                                    Icons.Rounded.Check, null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    nb.title,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    stringResource(R.string.pages_count, nb.pageCount) + " · " +
+                                        java.text.DateFormat.getDateInstance(java.text.DateFormat.SHORT)
+                                            .format(java.util.Date(nb.updatedAt)),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1
+                                )
+                            }
+                        }
                     }
-                )
+                }
             }
         }
     }

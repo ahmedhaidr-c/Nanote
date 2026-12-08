@@ -21,26 +21,43 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
-/** Hand-off buffer: editor selection → Generate screen (no nav-arg limits). */
+/**
+ * Hand-off buffer for the Generate screen (no nav-arg limits): an editor text
+ * selection, an existing notebook/PDF picked in the Study hub, or an imported
+ * document file. Exactly one source is queued at a time.
+ */
 object StudyInputBuffer {
-    @Volatile var pendingText: String? = null
-    @Volatile var pendingTitle: String? = null
+    data class PendingSource(
+        val text: String? = null,
+        val title: String? = null,
+        /** Notebook id preselected in the Study hub (NOTE or PDF kind). */
+        val notebookId: String? = null,
+        val isPdf: Boolean = false,
+        /** Document (pdf/docx/pptx/txt) uri picked from storage. */
+        val fileUri: Uri? = null
+    )
 
-    fun push(text: String, title: String? = null) {
-        pendingText = text
-        pendingTitle = title
+    @Volatile private var pending: PendingSource? = null
+
+    fun pushText(text: String, title: String? = null) {
+        pending = PendingSource(text = text, title = title)
     }
 
-    fun pop(): Pair<String, String?>? {
-        val t = pendingText ?: return null
-        pendingText = null
-        return t to pendingTitle.also { pendingTitle = null }
+    fun pushNotebook(id: String, isPdf: Boolean) {
+        pending = PendingSource(notebookId = id, isPdf = isPdf)
     }
+
+    fun pushFile(uri: Uri) {
+        pending = PendingSource(fileUri = uri)
+    }
+
+    fun pop(): PendingSource? = pending.also { pending = null }
 }
 
 enum class GeneratePhase { SOURCE, ANALYZING, ANALYZED, GENERATING, RESULTS, SAVING }
@@ -136,13 +153,34 @@ class GenerateViewModel @Inject constructor(
         it.copy(selectedPages = next)
     }
 
+    /**
+     * Picks up whatever the Study hub / editor queued: a text selection, a
+     * preselected notebook (note or PDF) or an imported file — and starts the
+     * analysis immediately so the user lands directly on the analysis screen.
+     */
     fun loadPendingSelection() {
         val pending = StudyInputBuffer.pop() ?: return
-        _state.update {
-            it.copy(
-                sourceTab = SourceTab.TEXT,
-                pastedText = pending.first
-            )
+        pending.text?.let { text ->
+            _state.update {
+                it.copy(sourceTab = SourceTab.TEXT, pastedText = text, error = null)
+            }
+            analyze()
+            return
+        }
+        pending.notebookId?.let { id ->
+            _state.update {
+                it.copy(
+                    sourceTab = if (pending.isPdf) SourceTab.PDF else SourceTab.NOTE,
+                    selectedNotebookId = id,
+                    error = null
+                )
+            }
+            analyze()
+            return
+        }
+        pending.fileUri?.let { uri ->
+            setImportedFile(uri, null)
+            analyze()
         }
     }
 
@@ -405,11 +443,21 @@ class GenerateViewModel @Inject constructor(
 
 @HiltViewModel
 class StudyHomeViewModel @Inject constructor(
-    private val repo: StudyRepository
+    private val repo: StudyRepository,
+    private val library: LibraryRepository
 ) : ViewModel() {
 
     val decks: StateFlow<List<DeckWithCounts>> = repo.observeDecks()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    /** Notebooks of the workspace, split by kind — the study source picker. */
+    val sources: StateFlow<Pair<List<NotebookEntity>, List<NotebookEntity>>> =
+        library.observeNotebooks()
+            .map { nbs ->
+                nbs.filter { it.kind == "NOTE" }.sortedByDescending { it.updatedAt } to
+                    nbs.filter { it.kind == "PDF" }.sortedByDescending { it.updatedAt }
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList<NotebookEntity>() to emptyList())
 
     private val _stats = MutableStateFlow<GlobalCounts?>(null)
     val stats: StateFlow<GlobalCounts?> = _stats.asStateFlow()

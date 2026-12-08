@@ -93,6 +93,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -198,6 +199,8 @@ fun FloatingToolbar(
     onCollapseChange: (Boolean) -> Unit,
     onSelectTool: (Tool) -> Unit,
     onConfigChange: (Tool, PenConfig) -> Unit,
+    /** Bumped by stylus TOOL_SETTINGS actions — opens the current tool's panel. */
+    settingsRequest: Int = 0,
     onShapeConfigChange: (ShapeConfig) -> Unit,
     onSaveShapePreset: (String) -> Unit,
     onApplyShapePreset: (ShapePresetDto) -> Unit,
@@ -230,6 +233,20 @@ fun FloatingToolbar(
 ) {
     // Which tool's settings panel is open (null = collapsed).
     var panelTool by remember { mutableStateOf<String?>(null) }
+    // Stylus TOOL_SETTINGS action → open the active tool's settings panel.
+    LaunchedEffect(settingsRequest) {
+        if (settingsRequest > 0) {
+            panelTool = when (state.tool) {
+                Tool.PEN -> DockTools.PEN
+                Tool.HIGHLIGHTER -> DockTools.HIGHLIGHTER
+                Tool.LASER -> DockTools.LASER
+                Tool.ERASER -> DockTools.ERASER
+                Tool.LASSO -> DockTools.LASSO
+                Tool.SHAPE -> DockTools.SHAPE
+                else -> DockTools.PEN
+            }
+        }
+    }
     var moreOpen by remember { mutableStateOf(false) }
     var customizeOpen by remember { mutableStateOf(false) }
     var colorMenuOpen by remember { mutableStateOf(false) }
