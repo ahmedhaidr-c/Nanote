@@ -25,8 +25,8 @@ android {
         applicationId = "com.nanote.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 16
-        versionName = "2.0.1"
+        versionCode = 17
+        versionName = "2.1.0"
         // The on-device translation engine (ML Kit) ships per-ABI native
         // libraries (~16 MB each). x86 / x86_64 only serve emulators — dropping
         // them halves the APK size while covering all physical devices.
@@ -132,6 +132,10 @@ dependencies {
     // OCR for scanned PDFs — thin Google Play Services wrapper; the model is
     // downloaded on demand the first time the user runs OCR (Latin scripts).
     implementation("com.google.android.gms:play-services-mlkit-text-recognition:19.0.2")
+
+    // Quality test suite for the Learning Engine (runs the full offline
+    // pipeline on the bundled corpus; the in-app self-test uses the same code).
+    testImplementation("junit:junit:4.13.2")
 
     // NaNote Translation Engine — on-device offline translation (language packs
     // downloaded on demand) + on-device language identification.

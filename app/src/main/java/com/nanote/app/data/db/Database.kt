@@ -230,12 +230,16 @@ val MIGRATION_4_5 = object : Migration(4, 5) {
 }
 
 @Database(
-    entities = [FolderEntity::class, NotebookEntity::class, PageEntity::class],
-    version = 5,
+    entities = [FolderEntity::class, NotebookEntity::class, PageEntity::class,
+        StudyDeckEntity::class, StudyCardEntity::class, StudyAttemptEntity::class],
+    version = 6,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun folderDao(): FolderDao
     abstract fun notebookDao(): NotebookDao
     abstract fun pageDao(): PageDao
+    abstract fun studyDeckDao(): StudyDeckDao
+    abstract fun studyCardDao(): StudyCardDao
+    abstract fun studyAttemptDao(): StudyAttemptDao
 }

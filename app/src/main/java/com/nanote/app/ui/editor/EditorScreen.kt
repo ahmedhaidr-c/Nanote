@@ -68,6 +68,7 @@ fun EditorScreen(
     notebookId: String,
     onBack: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenStudyGenerate: () -> Unit = {},
     vm: EditorViewModel = hiltViewModel()
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
@@ -206,6 +207,23 @@ fun EditorScreen(
     }
 
     val scope = androidx.compose.runtime.rememberCoroutineScope()
+
+    // Send the current selection (text boxes or handwriting via on-device OCR)
+    // to the study generator.
+    fun studySelection() {
+        scope.launch {
+            val text = vm.studySelectionText()
+            if (text.isNullOrBlank()) {
+                android.widget.Toast.makeText(
+                    context, context.getString(R.string.study_selection_empty),
+                    android.widget.Toast.LENGTH_SHORT
+                ).show()
+            } else {
+                com.nanote.app.learning.StudyInputBuffer.push(text, state.notebook?.title)
+                onOpenStudyGenerate()
+            }
+        }
+    }
     fun convertHandwriting() {
         val pageId = state.selectedPageId ?: return
         recognizing = true
@@ -428,6 +446,7 @@ fun EditorScreen(
                         onConvertHandwriting = ::convertHandwriting,
                         onCopyText = { TextActions.copy(context, vm.selectedElementsText()) },
                         onTranslate = { vm.translateSelection() },
+                        onStudy = { studySelection() },
                         onAskAi = if (aiApp != null) {
                             { TextActions.askAi(context, vm.selectedElementsText(), aiApp) }
                         } else null,
@@ -471,6 +490,7 @@ fun EditorScreen(
                         onCopy = { TextActions.copy(context, vm.selectedText()) },
                         onSelectAll = { vm.selectAllText() },
                         onTranslate = { vm.translateSelection() },
+                        onStudy = { studySelection() },
                         onAskAi = if (aiApp != null) {
                             { TextActions.askAi(context, vm.selectedText(), aiApp) }
                         } else null,
@@ -828,6 +848,7 @@ private fun SelectionContextLayer(
     onConvertHandwriting: () -> Unit,
     onCopyText: () -> Unit,
     onTranslate: () -> Unit,
+    onStudy: (() -> Unit)? = null,
     onAskAi: (() -> Unit)?,
     onShare: () -> Unit,
     onDismiss: () -> Unit,
@@ -851,7 +872,7 @@ private fun SelectionContextLayer(
                     onDuplicate = onDuplicate, onCopy = onCopy, onCut = onCut, onPaste = onPasteWithoutSelection,
                     onDelete = onDelete, onGroup = onGroup, onUngroup = onUngroup, onToFront = onToFront,
                     onToBack = onToBack, onRecolor = onRecolor, onConvertHandwriting = onConvertHandwriting,
-                    onCopyText = onCopyText, onTranslate = onTranslate, onAskAi = onAskAi, onShare = onShare,
+                    onCopyText = onCopyText, onTranslate = onTranslate, onStudy = onStudy, onAskAi = onAskAi, onShare = onShare,
                     onDismiss = onDismiss,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -910,7 +931,7 @@ private fun SelectionContextLayer(
             onDuplicate = onDuplicate, onCopy = onCopy, onCut = onCut, onPaste = onPaste,
             onDelete = onDelete, onGroup = onGroup, onUngroup = onUngroup, onToFront = onToFront,
             onToBack = onToBack, onRecolor = onRecolor, onConvertHandwriting = onConvertHandwriting,
-            onCopyText = onCopyText, onTranslate = onTranslate, onAskAi = onAskAi, onShare = onShare,
+            onCopyText = onCopyText, onTranslate = onTranslate, onStudy = onStudy, onAskAi = onAskAi, onShare = onShare,
             onDismiss = onDismiss,
             modifier = Modifier
                 .align(Alignment.TopStart)

@@ -132,6 +132,22 @@ MIT
 
 ---
 
+## v2.1.0 — NaNote Learning Engine
+
+**Offline MCQ & flashcard generation** from lectures, PDFs, DOCX/PPTX/TXT files, NaNote notebooks (text boxes + handwriting OCR) and selected text — a purely rule-based local engine (no AI service, no internet, no account).
+
+- **Sources**: PDF (real text layer, per-page; on-device OCR for scanned files), DOCX & PPTX (zip+XML extraction, no dependencies), TXT, NaNote notebooks, pasted/selected text.
+- **Information extraction** (EN + AR patterns): definitions, causes, risk factors, symptoms, signs, complications, diagnosis, investigations, treatment, mechanisms, classifications, types, comparisons, characteristics, numeric values, stages, steps, exceptions, contraindications.
+- **Question kinds**: MCQ (definition/cause/features/complications/investigation/treatment/classification/comparison/numeric/mechanism), EXCEPT, True/False (with provably-wrong variants), Fill-in-the-blank, Short answer (self-graded), Matching (classification members ↔ definitions) and source-grounded clinical scenarios.
+- **Distractor generator**: same-category dictionary terms and same-type facts from other concepts, banned when co-mentioned with the concept; numeric questions use format-preserving perturbations. No question is created without 3 trustworthy distractors.
+- **Flashcards**: 13 type-aware bilingual templates, one card per atomic fact.
+- **Quality engine**: 0–100 score per item (auto-accept ≥ 60, "needs review" flag below), duplicate prevention (fact-hash + Jaccard/trigram/Levenshtein similarity), difficulty classification by mental operations (easy/medium/hard).
+- **Source traceability**: every question/card keeps file name, page number and the original sentence.
+- **Spaced repetition**: SM-2 scheduler (Again/Hard/Good/Easy) with interval previews, mastery/due/difficult stats.
+- **Practice mode**: instant-feedback or exam mode, optional timer, per-question explanation + source, score summary, wrong-answer review, retake.
+- **In-app self-test** (Study → ⚡): 68 checks over the bundled EN/AR/table/messy/duplicate/incomplete corpus — currently **7/7 cases, 68/68 checks passing** in ~2.7 s / 16 MB.
+- Embedded medical dictionary (~380 terms, 9 domains, Arabic aliases), TF-IDF concept ranking, fully RTL/LTR aware. Room migration 5→6 (new `study_decks` / `study_cards` / `study_attempts` tables).
+
 ## v2.0.1 — Quality Audit Release
 
 ### Fixed

@@ -1,0 +1,478 @@
+package com.nanote.app.learning
+
+import android.net.Uri
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.nanote.app.data.LibraryRepository
+import com.nanote.app.data.db.DeckWithCounts
+import com.nanote.app.data.db.GlobalCounts
+import com.nanote.app.data.db.NotebookEntity
+import com.nanote.app.data.db.StudyCardEntity
+import com.nanote.app.data.db.StudyDeckEntity
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import javax.inject.Inject
+
+/** Hand-off buffer: editor selection → Generate screen (no nav-arg limits). */
+object StudyInputBuffer {
+    @Volatile var pendingText: String? = null
+    @Volatile var pendingTitle: String? = null
+
+    fun push(text: String, title: String? = null) {
+        pendingText = text
+        pendingTitle = title
+    }
+
+    fun pop(): Pair<String, String?>? {
+        val t = pendingText ?: return null
+        pendingText = null
+        return t to pendingTitle.also { pendingTitle = null }
+    }
+}
+
+enum class GeneratePhase { SOURCE, ANALYZING, ANALYZED, GENERATING, RESULTS, SAVING }
+enum class SourceTab { NOTE, PDF, FILE, TEXT }
+
+data class GenerateUiState(
+    val phase: GeneratePhase = GeneratePhase.SOURCE,
+    val sourceTab: SourceTab = SourceTab.NOTE,
+    val notes: List<NotebookEntity> = emptyList(),
+    val pdfs: List<NotebookEntity> = emptyList(),
+    val selectedNotebookId: String? = null,
+    val importedUri: Uri? = null,
+    val importedName: String? = null,
+    val pastedText: String = "",
+    val includeHandwriting: Boolean = false,
+    val useOcr: Boolean = true,
+    val busy: Boolean = false,
+    val progressPercent: Int = -1,
+    val error: String? = null,
+    val scannedDetected: Boolean = false,
+    val extracted: DocumentExtractor.ExtractedDoc? = null,
+    val analysis: AnalysisResult? = null,
+    // generation options
+    val maxQuestions: Int = 20,
+    val maxFlashcards: Int = 30,
+    val kinds: Set<QuestionKind> = setOf(QuestionKind.MCQ),
+    val difficulties: Set<Difficulty> = setOf(Difficulty.EASY, Difficulty.MEDIUM, Difficulty.HARD),
+    val languageMode: LanguageMode = LanguageMode.AUTO,
+    val focus: FocusMode = FocusMode.ENTIRE,
+    val selectedPages: Set<Int> = emptySet(),
+    val includeNeedsReview: Boolean = false,
+    // results (editable before saving)
+    val questions: List<GeneratedQuestion> = emptyList(),
+    val cards: List<GeneratedCard> = emptyList(),
+    val excludedQuestions: Set<Int> = emptySet(),
+    val excludedCards: Set<Int> = emptySet()
+) {
+    val selectedNotebook: NotebookEntity?
+        get() = (notes + pdfs).firstOrNull { it.id == selectedNotebookId }
+}
+
+@HiltViewModel
+class GenerateViewModel @Inject constructor(
+    private val extractor: DocumentExtractor,
+    private val engine: LearningEngine,
+    private val repo: StudyRepository,
+    private val library: LibraryRepository
+) : ViewModel() {
+
+    private val _state = MutableStateFlow(GenerateUiState())
+    val state: StateFlow<GenerateUiState> = _state.asStateFlow()
+
+    private var job: Job? = null
+
+    init {
+        viewModelScope.launch {
+            library.observeNotebooks().collect { nbs ->
+                _state.value = _state.value.copy(
+                    notes = nbs.filter { it.kind == "NOTE" },
+                    pdfs = nbs.filter { it.kind == "PDF" }
+                )
+            }
+        }
+    }
+
+    fun setTab(tab: SourceTab) = _state.update { it.copy(sourceTab = tab, error = null) }
+
+    fun selectNotebook(id: String?) = _state.update { it.copy(selectedNotebookId = id, error = null) }
+
+    fun setPastedText(text: String) = _state.update { it.copy(pastedText = text) }
+
+    fun setImportedFile(uri: Uri?, name: String?) =
+        _state.update { it.copy(importedUri = uri, importedName = name, error = null) }
+
+    fun setHandwriting(v: Boolean) = _state.update { it.copy(includeHandwriting = v) }
+    fun setOcr(v: Boolean) = _state.update { it.copy(useOcr = v) }
+
+    fun setMaxQuestions(n: Int) = _state.update { it.copy(maxQuestions = n.coerceIn(5, 60)) }
+    fun setMaxFlashcards(n: Int) = _state.update { it.copy(maxFlashcards = n.coerceIn(5, 80)) }
+    fun toggleKind(k: QuestionKind) = _state.update {
+        val next = if (k in it.kinds) it.kinds - k else it.kinds + k
+        it.copy(kinds = if (next.isEmpty()) setOf(k) else next)
+    }
+    fun toggleDifficulty(d: Difficulty) = _state.update {
+        val next = if (d in it.difficulties) it.difficulties - d else it.difficulties + d
+        it.copy(difficulties = if (next.isEmpty()) setOf(d) else next)
+    }
+    fun setLanguage(m: LanguageMode) = _state.update { it.copy(languageMode = m) }
+    fun setFocus(f: FocusMode) = _state.update { it.copy(focus = f) }
+    fun setNeedsReview(v: Boolean) = _state.update { it.copy(includeNeedsReview = v) }
+    fun togglePage(page: Int) = _state.update {
+        val next = if (page in it.selectedPages) it.selectedPages - page else it.selectedPages + page
+        it.copy(selectedPages = next)
+    }
+
+    fun loadPendingSelection() {
+        val pending = StudyInputBuffer.pop() ?: return
+        _state.update {
+            it.copy(
+                sourceTab = SourceTab.TEXT,
+                pastedText = pending.first
+            )
+        }
+    }
+
+    fun cancel() {
+        job?.cancel()
+        job = null
+        _state.update {
+            it.copy(
+                busy = false, progressPercent = -1,
+                phase = if (it.analysis != null) GeneratePhase.ANALYZED else GeneratePhase.SOURCE
+            )
+        }
+    }
+
+    /** Phase 1: extract + clean + analyze (background, cancellable, progress). */
+    fun analyze() {
+        val s = _state.value
+        if (s.busy) return
+        job?.cancel()
+        _state.update { it.copy(busy = true, error = null, progressPercent = 0, phase = GeneratePhase.ANALYZING, scannedDetected = false) }
+        job = viewModelScope.launch {
+            try {
+                val doc = withContext(Dispatchers.IO) {
+                    extractDoc(s) ?: throw IllegalStateException("EMPTY")
+                }
+                if (doc.isScanned && s.useOcr && doc.sourceKind == SourceKind.PDF) {
+                    _state.update { it.copy(progressPercent = 10) }
+                    ocrDoc(doc)
+                } else {
+                    _state.update { it.copy(scannedDetected = doc.isScanned) }
+                }
+                val text = doc.pages.sumOf { it.second.length }
+                if (text < 60) {
+                    _state.update {
+                        it.copy(busy = false, phase = GeneratePhase.SOURCE, error = "NO_TEXT")
+                    }
+                    return@launch
+                }
+                _state.update { it.copy(progressPercent = 25) }
+                val analysis = withContext(Dispatchers.Default) {
+                    engine.analyze(doc) { p -> _state.update { st -> st.copy(progressPercent = 25 + p.percent * 3 / 4) } }
+                }
+                _state.update {
+                    it.copy(
+                        busy = false, progressPercent = -1, phase = GeneratePhase.ANALYZED,
+                        extracted = doc, analysis = analysis
+                    )
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(busy = false, phase = GeneratePhase.SOURCE, error = e.message ?: "ERROR") }
+            }
+        }
+    }
+
+    private suspend fun extractDoc(s: GenerateUiState): DocumentExtractor.ExtractedDoc? {
+        return when (s.sourceTab) {
+            SourceTab.NOTE -> s.selectedNotebookId?.let { id ->
+                extractor.fromNotebook(id, s.includeHandwriting) { d, t ->
+                    _state.update { it.copy(progressPercent = (d * 20 / t.coerceAtLeast(1))) }
+                }
+            }
+            SourceTab.PDF -> s.selectedNotebookId?.let { id ->
+                extractor.fromPdfNotebook(id) { d, t ->
+                    _state.update { it.copy(progressPercent = (d * 20 / t.coerceAtLeast(1))) }
+                }
+            }
+            SourceTab.FILE -> s.importedUri?.let { uri ->
+                extractor.fromUri(uri, s.importedName) { d, t ->
+                    _state.update { it.copy(progressPercent = (d * 20 / t.coerceAtLeast(1))) }
+                }
+            }
+            SourceTab.TEXT -> {
+                val text = s.pastedText.ifBlank { return null }
+                extractor.fromPastedText(text, s.importedName ?: "Pasted text")
+            }
+        }
+    }
+
+    private suspend fun ocrDoc(base: DocumentExtractor.ExtractedDoc): DocumentExtractor.ExtractedDoc? {
+        val notebook = _state.value.selectedNotebook
+        val file = if (base.sourceKind == SourceKind.PDF && notebook != null) {
+            library.pdfFileFor(notebook)
+        } else null
+        if (file == null || !base.isScanned) return base
+        _state.update { it.copy(busy = true, progressPercent = 8) }
+        val doc = extractor.ocrScannedPdf(base, file) { d, t ->
+            _state.update { it.copy(progressPercent = 8 + d * 12 / t.coerceAtLeast(1)) }
+        }
+        _state.update { it.copy(scannedDetected = doc.isScanned) }
+        return doc
+    }
+
+    private fun optionsFor(s: GenerateUiState): GenerationOptions = GenerationOptions(
+        maxQuestions = s.maxQuestions,
+        maxFlashcards = s.maxFlashcards,
+        questionKinds = s.kinds,
+        difficulties = s.difficulties,
+        language = s.languageMode,
+        focus = s.focus,
+        selectedPages = s.selectedPages,
+        includeNeedsReview = s.includeNeedsReview
+    )
+
+    fun generateQuestions() {
+        val s = _state.value
+        val analysis = s.analysis ?: return
+        job?.cancel()
+        _state.update { it.copy(busy = true, phase = GeneratePhase.GENERATING, error = null, progressPercent = 0) }
+        job = viewModelScope.launch {
+            try {
+                val used = withContext(Dispatchers.IO) { repo.usedFactHashes() }
+                val questions = withContext(Dispatchers.Default) {
+                    engine.generateQuestions(analysis, optionsFor(s).copy(avoidDuplicatesOf = used)) { p ->
+                        _state.update { st -> st.copy(progressPercent = p.percent) }
+                    }
+                }
+                _state.update {
+                    it.copy(busy = false, progressPercent = -1, phase = GeneratePhase.RESULTS,
+                        questions = questions, cards = emptyList(),
+                        excludedQuestions = emptySet(), excludedCards = emptySet())
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(busy = false, phase = GeneratePhase.ANALYZED, error = e.message) }
+            }
+        }
+    }
+
+    fun generateFlashcards() {
+        val s = _state.value
+        val analysis = s.analysis ?: return
+        job?.cancel()
+        _state.update { it.copy(busy = true, phase = GeneratePhase.GENERATING, error = null, progressPercent = 0) }
+        job = viewModelScope.launch {
+            try {
+                val used = withContext(Dispatchers.IO) { repo.usedFactHashes() }
+                val cards = withContext(Dispatchers.Default) {
+                    engine.generateFlashcards(analysis, optionsFor(s).copy(avoidDuplicatesOf = used)) { p ->
+                        _state.update { st -> st.copy(progressPercent = p.percent) }
+                    }
+                }
+                _state.update {
+                    it.copy(busy = false, progressPercent = -1, phase = GeneratePhase.RESULTS,
+                        cards = cards, questions = emptyList(),
+                        excludedQuestions = emptySet(), excludedCards = emptySet())
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(busy = false, phase = GeneratePhase.ANALYZED, error = e.message) }
+            }
+        }
+    }
+
+    // ---- edit & review results before saving ----
+
+    fun updateQuestion(index: Int, q: GeneratedQuestion) = _state.update {
+        if (index !in it.questions.indices) it
+        else it.copy(questions = it.questions.toMutableList().also { list -> list[index] = q })
+    }
+
+    fun updateCard(index: Int, c: GeneratedCard) = _state.update {
+        if (index !in it.cards.indices) it
+        else it.copy(cards = it.cards.toMutableList().also { list -> list[index] = c })
+    }
+
+    fun toggleQuestionExcluded(index: Int) = _state.update {
+        val next = if (index in it.excludedQuestions) it.excludedQuestions - index else it.excludedQuestions + index
+        it.copy(excludedQuestions = next)
+    }
+
+    fun toggleCardExcluded(index: Int) = _state.update {
+        val next = if (index in it.excludedCards) it.excludedCards - index else it.excludedCards + index
+        it.copy(excludedCards = next)
+    }
+
+    fun removeQuestion(index: Int) = _state.update {
+        if (index !in it.questions.indices) it
+        else it.copy(
+            questions = it.questions.filterIndexed { i, _ -> i != index },
+            excludedQuestions = it.excludedQuestions.mapNotNull { e -> when { e == index -> null; e > index -> e - 1; else -> e } }.toSet()
+        )
+    }
+
+    fun removeCard(index: Int) = _state.update {
+        if (index !in it.cards.indices) it
+        else it.copy(
+            cards = it.cards.filterIndexed { i, _ -> i != index },
+            excludedCards = it.excludedCards.mapNotNull { e -> when { e == index -> null; e > index -> e - 1; else -> e } }.toSet()
+        )
+    }
+
+    fun reset() {
+        job?.cancel()
+        _state.update {
+            GenerateUiState(
+                notes = it.notes, pdfs = it.pdfs,
+                kinds = it.kinds, difficulties = it.difficulties,
+                maxQuestions = it.maxQuestions, maxFlashcards = it.maxFlashcards
+            )
+        }
+    }
+
+    fun backToSource() {
+        job?.cancel()
+        _state.update { it.copy(phase = GeneratePhase.SOURCE, analysis = null, extracted = null, questions = emptyList(), cards = emptyList(), error = null) }
+    }
+
+    fun backToOptions() {
+        _state.update { it.copy(phase = GeneratePhase.ANALYZED, questions = emptyList(), cards = emptyList()) }
+    }
+
+    /** Saves the current (edited) results as a new deck; returns its id. */
+    fun saveDeck(title: String, onSaved: (Long) -> Unit) {
+        val s = _state.value
+        val doc = s.extracted ?: return
+        _state.update { it.copy(phase = GeneratePhase.SAVING) }
+        viewModelScope.launch {
+            try {
+                val qs = s.questions.filterIndexed { i, _ -> i !in s.excludedQuestions }
+                val cs = s.cards.filterIndexed { i, _ -> i !in s.excludedCards }
+                val lang = when (s.languageMode) {
+                    LanguageMode.EN -> "en"
+                    LanguageMode.AR -> "ar"
+                    else -> s.analysis?.language ?: "en"
+                }
+                val id = withContext(Dispatchers.IO) {
+                    repo.saveDeck(
+                        title = title,
+                        sourceType = doc.sourceKind,
+                        sourceName = doc.sourceName,
+                        notebookId = when (doc.sourceKind) {
+                            SourceKind.NOTE, SourceKind.PDF -> s.selectedNotebookId
+                            else -> null
+                        },
+                        language = lang,
+                        questions = qs,
+                        cards = cs
+                    )
+                }
+                _state.update { it.copy(phase = GeneratePhase.RESULTS) }
+                onSaved(id)
+            } catch (e: Exception) {
+                _state.update { it.copy(phase = GeneratePhase.RESULTS, error = e.message) }
+            }
+        }
+    }
+
+    private inline fun MutableStateFlow<GenerateUiState>.update(block: (GenerateUiState) -> GenerateUiState) {
+        value = block(value)
+    }
+}
+
+// ======================================================================
+// Study home (decks list + statistics)
+// ======================================================================
+
+@HiltViewModel
+class StudyHomeViewModel @Inject constructor(
+    private val repo: StudyRepository
+) : ViewModel() {
+
+    val decks: StateFlow<List<DeckWithCounts>> = repo.observeDecks()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _stats = MutableStateFlow<GlobalCounts?>(null)
+    val stats: StateFlow<GlobalCounts?> = _stats.asStateFlow()
+
+    init {
+        refreshStats()
+    }
+
+    fun refreshStats() {
+        viewModelScope.launch {
+            _stats.value = withContext(Dispatchers.IO) { repo.globalStats() }
+        }
+    }
+
+    fun deleteDeck(id: Long) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { repo.deleteDeck(id) }
+            refreshStats()
+        }
+    }
+}
+
+// ======================================================================
+// Browse & edit a deck
+// ======================================================================
+
+@HiltViewModel
+class BrowseDeckViewModel @Inject constructor(
+    private val repo: StudyRepository
+) : ViewModel() {
+
+    val deckId = MutableStateFlow(-1L)
+
+    val deck: StateFlow<StudyDeckEntity?> = deckId
+        .flatMapLatest { id ->
+            if (id > 0) flow { emit(repo.deck(id)) } else flowOf<StudyDeckEntity?>(null)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val cards: StateFlow<List<StudyCardEntity>> = deckId
+        .flatMapLatest { id ->
+            if (id > 0) repo.observeCards(id) else flowOf(emptyList())
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    fun updateCard(card: StudyCardEntity) {
+        viewModelScope.launch { withContext(Dispatchers.IO) { repo.updateCard(card) } }
+    }
+
+    fun deleteCard(id: Long) {
+        viewModelScope.launch { withContext(Dispatchers.IO) { repo.deleteCard(id) } }
+    }
+
+    fun renameDeck(title: String) {
+        val id = deckId.value
+        if (id > 0) viewModelScope.launch { withContext(Dispatchers.IO) { repo.renameDeck(id, title) } }
+    }
+
+    fun deleteDeck(onDone: () -> Unit) {
+        val id = deckId.value
+        if (id > 0) viewModelScope.launch {
+            withContext(Dispatchers.IO) { repo.deleteDeck(id) }
+            onDone()
+        }
+    }
+}

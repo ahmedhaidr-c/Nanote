@@ -72,6 +72,7 @@ import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.RestoreFromTrash
+import androidx.compose.material.icons.rounded.School
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Sort
@@ -141,6 +142,7 @@ private val TabBin = LibraryTab.BIN
 fun LibraryScreen(
     onOpenNotebook: (String) -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenStudy: () -> Unit,
     vm: LibraryViewModel = hiltViewModel()
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
@@ -295,6 +297,7 @@ fun LibraryScreen(
                 tonalElevation = 3.dp
             ) {
                 NavItem(Icons.Rounded.Home, stringResource(R.string.nav_home), tab == TabHome) { switchTab(TabHome) }
+                NavItem(Icons.Rounded.School, stringResource(R.string.nav_study), false) { onOpenStudy() }
                 NavItem(Icons.Rounded.History, stringResource(R.string.nav_recent), tab == TabRecent) { switchTab(TabRecent) }
                 NavItem(Icons.Rounded.Star, stringResource(R.string.nav_favorites), tab == TabFavorites) { switchTab(TabFavorites) }
                 NavItem(Icons.Rounded.DeleteOutline, stringResource(R.string.nav_bin), tab == TabBin) { switchTab(TabBin) }
@@ -308,6 +311,7 @@ fun LibraryScreen(
                 contentColor = MaterialTheme.colorScheme.onSurface
             ) {
                 RailItem(Icons.Rounded.Home, stringResource(R.string.nav_home), tab == TabHome) { switchTab(TabHome) }
+                RailItem(Icons.Rounded.School, stringResource(R.string.nav_study), false) { onOpenStudy() }
                 RailItem(Icons.Rounded.History, stringResource(R.string.nav_recent), tab == TabRecent) { switchTab(TabRecent) }
                 RailItem(Icons.Rounded.Star, stringResource(R.string.nav_favorites), tab == TabFavorites) { switchTab(TabFavorites) }
                 RailItem(Icons.Rounded.DeleteOutline, stringResource(R.string.nav_bin), tab == TabBin) { switchTab(TabBin) }

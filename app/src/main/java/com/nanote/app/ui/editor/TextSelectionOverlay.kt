@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.Highlight
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.School
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -85,6 +86,7 @@ fun TextSelectionOverlay(
     onCopy: () -> Unit,
     onSelectAll: () -> Unit,
     onTranslate: () -> Unit,
+    onStudy: (() -> Unit)? = null,
     onAskAi: (() -> Unit)?,
     onShare: () -> Unit,
     onSearch: () -> Unit,
@@ -163,6 +165,7 @@ fun TextSelectionOverlay(
                 onCopy = onCopy,
                 onSelectAll = onSelectAll,
                 onTranslate = onTranslate,
+                onStudy = onStudy,
                 onAskAi = onAskAi,
                 onShare = onShare,
                 onSearch = onSearch,
@@ -316,6 +319,7 @@ fun TextActionMenu(
     onCopy: () -> Unit,
     onSelectAll: () -> Unit,
     onTranslate: () -> Unit,
+    onStudy: (() -> Unit)? = null,
     onAskAi: (() -> Unit)?,
     onShare: () -> Unit,
     onSearch: () -> Unit,
@@ -335,6 +339,9 @@ fun TextActionMenu(
                 MenuAction(Icons.Rounded.ContentCopy, stringResource(R.string.copy), onCopy)
                 MenuAction(Icons.Rounded.SelectAll, stringResource(R.string.select_all), onSelectAll)
                 MenuAction(Icons.Rounded.Translate, stringResource(R.string.translate), onTranslate)
+                if (onStudy != null) {
+                    MenuAction(Icons.Rounded.School, stringResource(R.string.study_from_selection), onStudy)
+                }
                 if (onAskAi != null) {
                     MenuAction(Icons.Rounded.AutoAwesome, stringResource(R.string.ask_ai), onAskAi)
                 }

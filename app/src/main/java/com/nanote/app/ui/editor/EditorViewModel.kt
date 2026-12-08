@@ -1623,6 +1623,20 @@ class EditorViewModel @Inject constructor(
     }
 
     /**
+     * Text of the current selection for the NaNote Learning Engine — text
+     * boxes/word selection directly, handwriting via on-device OCR. Returns
+     * null when nothing usable is selected.
+     */
+    suspend fun studySelectionText(): String? {
+        val direct = anySelectedText()
+        if (direct.isNotBlank()) return direct
+        if (handwritingRecognitionAvailable()) {
+            return recognizeSelectionHandwriting()?.takeIf { it.isNotBlank() }
+        }
+        return null
+    }
+
+    /**
      * Inserts a translation into the current page as a new editable text box
      * and (via the shared nav-request mechanism) scrolls the view to it so
      * the insertion is immediately visible.

@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.FlipToBack
 import androidx.compose.material.icons.rounded.FlipToFront
 import androidx.compose.material.icons.rounded.JoinRight
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.School
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.Translate
@@ -94,6 +95,7 @@ fun SelectionContextBar(
     onConvertHandwriting: () -> Unit,
     onCopyText: () -> Unit,
     onTranslate: () -> Unit,
+    onStudy: (() -> Unit)? = null,
     onAskAi: (() -> Unit)?,
     onShare: () -> Unit,
     onDismiss: () -> Unit,
@@ -173,6 +175,9 @@ fun SelectionContextBar(
             if (actions.hasText) {
                 BarIcon(Icons.AutoMirrored.Rounded.TextSnippet, stringResource(R.string.copy_text), onCopyText)
                 BarIcon(Icons.Rounded.Translate, stringResource(R.string.translate), onTranslate)
+                if (onStudy != null) {
+                    BarIcon(Icons.Rounded.School, stringResource(R.string.study_from_selection), onStudy)
+                }
                 if (actions.askAiAvailable && onAskAi != null) {
                     BarIcon(Icons.Rounded.AutoAwesome, stringResource(R.string.ask_ai), onAskAi)
                 }
