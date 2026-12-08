@@ -139,7 +139,10 @@ class ZoomState {
     fun fitWidth() {
         stopFling()
         if (viewport == IntSize.Zero || contentW <= 0f) return
-        val target = viewport.width / contentW
+        // In paged mode the content is a full side-by-side strip — fit ONE page
+        // (same as maybeInit), not the whole strip.
+        val fitW = if (fitContentW > 0f) fitContentW else contentW
+        val target = viewport.width / fitW
         val centerY = (viewport.height / 2f - offset.y) / scale
         scale = target.coerceIn(fitScale * 0.75f, 12f)
         offset = Offset(

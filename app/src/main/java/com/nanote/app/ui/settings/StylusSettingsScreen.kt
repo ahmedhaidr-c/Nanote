@@ -549,6 +549,9 @@ private fun PressureTestPad(stylus: StylusSettings) {
     val history = remember { androidx.compose.runtime.mutableStateListOf<Float>() }
     var lastMapped by remember { mutableStateOf(0f) }
     val points = remember { androidx.compose.runtime.mutableStateListOf<Pair<Float, Float>>() }
+    // pointerInput(Unit) below must not capture a stale snapshot of the settings:
+    // read the latest value on every gesture event instead.
+    val currentStylus by androidx.compose.runtime.rememberUpdatedState(stylus)
 
     Surface(
         color = Color.White,
@@ -566,14 +569,14 @@ private fun PressureTestPad(stylus: StylusSettings) {
                         val down = awaitFirstDown()
                         points.clear()
                         points.add(down.position.x to down.position.y)
-                        lastMapped = com.nanote.app.input.PressureEngine.mapPoint(down.pressure, stylus)
+                        lastMapped = com.nanote.app.input.PressureEngine.mapPoint(down.pressure, currentStylus)
                         history.add(down.pressure)
                         if (history.size > 240) history.removeAt(0)
                         do {
                             val event = awaitPointerEvent()
                             val change = event.changes.firstOrNull() ?: break
                             points.add(change.position.x to change.position.y)
-                            lastMapped = com.nanote.app.input.PressureEngine.mapPoint(change.pressure, stylus)
+                            lastMapped = com.nanote.app.input.PressureEngine.mapPoint(change.pressure, currentStylus)
                             history.add(change.pressure)
                             if (history.size > 240) history.removeAt(0)
                         } while (event.changes.any { it.pressed })

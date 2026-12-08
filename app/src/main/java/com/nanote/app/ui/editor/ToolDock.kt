@@ -199,6 +199,8 @@ fun FloatingToolbar(
     onCollapseChange: (Boolean) -> Unit,
     onSelectTool: (Tool) -> Unit,
     onConfigChange: (Tool, PenConfig) -> Unit,
+    /** Eraser radius (lives in the universal stylus settings, not the pen config). */
+    onEraserSizeChange: (Float) -> Unit = {},
     /** Bumped by stylus TOOL_SETTINGS actions — opens the current tool's panel. */
     settingsRequest: Int = 0,
     onShapeConfigChange: (ShapeConfig) -> Unit,
@@ -356,6 +358,7 @@ fun FloatingToolbar(
                     EraserSettingsPanel(
                         config = cfg,
                         onChange = { onConfigChange(Tool.ERASER, it) },
+                        onSizeChange = onEraserSizeChange,
                         onClose = { panelTool = null }
                     )
                 }
@@ -1370,6 +1373,7 @@ private fun LaserSettingsPanel(
 private fun EraserSettingsPanel(
     config: PenConfig,
     onChange: (PenConfig) -> Unit,
+    onSizeChange: (Float) -> Unit,
     onClose: () -> Unit
 ) {
     PanelSurface {
@@ -1427,13 +1431,13 @@ private fun EraserSettingsPanel(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Slider(
-                    value = config.size,
-                    onValueChange = { onChange(config.copy(size = it)) },
-                    valueRange = 6f..40f,
+                    value = config.size.coerceIn(6f, 60f),
+                    onValueChange = onSizeChange,
+                    valueRange = 6f..60f,
                     modifier = Modifier.weight(1f)
                 )
                 Text(
-                    "%.0f".format(config.size),
+                    "%.0f".format(config.size.coerceIn(6f, 60f)),
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary
                 )
@@ -1443,7 +1447,7 @@ private fun EraserSettingsPanel(
                     WidthChip(
                         label = "%.0f".format(w),
                         selected = (config.size - w).let { it > -0.6f && it < 0.6f },
-                        onClick = { onChange(config.copy(size = w)) }
+                        onClick = { onSizeChange(w) }
                     )
                 }
             }

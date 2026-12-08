@@ -130,7 +130,7 @@ class GenerateViewModel @Inject constructor(
     fun setPastedText(text: String) = _state.update { it.copy(pastedText = text) }
 
     fun setImportedFile(uri: Uri?, name: String?) =
-        _state.update { it.copy(importedUri = uri, importedName = name, error = null) }
+        _state.update { it.copy(importedUri = uri, importedName = name, error = null, selectedNotebookId = null) }
 
     fun setHandwriting(v: Boolean) = _state.update { it.copy(includeHandwriting = v) }
     fun setOcr(v: Boolean) = _state.update { it.copy(useOcr = v) }
@@ -193,6 +193,8 @@ class GenerateViewModel @Inject constructor(
                 phase = if (it.analysis != null) GeneratePhase.ANALYZED else GeneratePhase.SOURCE
             )
         }
+        // Drop the cached local copy of an imported PDF (no longer needed).
+        _state.value.extracted?.file?.takeIf { it.absolutePath.contains("study_") }?.delete()
     }
 
     /** Phase 1: extract + clean + analyze (background, cancellable, progress). */
@@ -262,11 +264,12 @@ class GenerateViewModel @Inject constructor(
     }
 
     private suspend fun ocrDoc(base: DocumentExtractor.ExtractedDoc): DocumentExtractor.ExtractedDoc? {
-        val notebook = _state.value.selectedNotebook
-        val file = if (base.sourceKind == SourceKind.PDF && notebook != null) {
-            library.pdfFileFor(notebook)
-        } else null
-        if (file == null || !base.isScanned) return base
+        // Prefer the local copy the extractor kept; fall back to the stored PDF
+        // when the document comes from a notebook (never a stale selection).
+        val file = base.file ?: base.notebookId?.let { id ->
+            _state.value.pdfs.find { it.id == id }?.let { library.pdfFileFor(it) }
+        }
+        if (file == null || !file.exists() || !base.isScanned) return base
         _state.update { it.copy(busy = true, progressPercent = 8) }
         val doc = extractor.ocrScannedPdf(base, file) { d, t ->
             _state.update { it.copy(progressPercent = 8 + d * 12 / t.coerceAtLeast(1)) }
@@ -426,6 +429,8 @@ class GenerateViewModel @Inject constructor(
                 }
                 _state.update { it.copy(phase = GeneratePhase.RESULTS) }
                 onSaved(id)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _state.update { it.copy(phase = GeneratePhase.RESULTS, error = e.message) }
             }

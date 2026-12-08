@@ -152,8 +152,11 @@ object TextSel {
             val end = idx
             val line = layout.getLineForOffset(start)
             lineIdx = line
-            val lineTop = layout.getLineTop(line).toFloat()
-            val lineBottom = layout.getLineBottom(line).toFloat()
+            // Boxes are PAGE-local (like x, which already includes t.x): the
+            // element's own y offset must be added or taps / highlights only
+            // ever hit text sitting at the very top of the page.
+            val lineTop = t.y + layout.getLineTop(line).toFloat()
+            val lineBottom = t.y + layout.getLineBottom(line).toFloat()
             val x0 = t.x + layout.getPrimaryHorizontal(start)
             val x1 = t.x + layout.getPrimaryHorizontal(end)
             words.add(

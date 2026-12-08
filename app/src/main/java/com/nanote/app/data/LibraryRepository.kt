@@ -57,11 +57,11 @@ class LibraryRepository @Inject constructor(
     }
 
     suspend fun renameFolder(id: String, name: String) {
-        folderDao.byId(id)?.let { folderDao.upsert(it.copy(name = name)) }
+        folderDao.rename(id, name.ifBlank { "Folder" })
     }
 
     suspend fun setFolderColor(id: String, colorIndex: Int) {
-        folderDao.byId(id)?.let { folderDao.upsert(it.copy(colorIndex = ((colorIndex % CoverPalette.SIZE) + CoverPalette.SIZE) % CoverPalette.SIZE)) }
+        folderDao.setColor(id, ((colorIndex % CoverPalette.SIZE) + CoverPalette.SIZE) % CoverPalette.SIZE)
     }
 
     suspend fun deleteFolder(id: String) {
@@ -69,7 +69,7 @@ class LibraryRepository @Inject constructor(
         folderDao.notebooksInFolder(id).forEach { notebookDao.moveToFolder(it.id, null) }
         // Sub-folders move up to the deleted folder's parent (never lost).
         folderDao.observeAll().first().filter { it.parentId == id }.forEach { child ->
-            folderDao.upsert(child.copy(parentId = folder?.parentId))
+            folderDao.setParent(child.id, folder?.parentId)
         }
         folderDao.delete(id)
     }
@@ -109,10 +109,13 @@ class LibraryRepository @Inject constructor(
     }
 
     suspend fun importPdf(uri: Uri, folderId: String? = null): NotebookEntity? {
-        val title = noteStore.queryDisplayName(uri)?.removeSuffix(".pdf") ?: "PDF"
+        val title = noteStore.queryDisplayName(uri)?.let { n -> if (n.endsWith(".pdf", true)) n.dropLast(4) else n } ?: "PDF"
         val pdfName = "pdfs/${noteStore.newId()}.pdf"
         val file = noteStore.pdfFile(pdfName)
-        if (!noteStore.copyUriToFile(uri, file)) return null
+        if (!noteStore.copyUriToFile(uri, file)) {
+            file.delete()
+            return null
+        }
         val (count, sizes) = pdfOps.inspectPdf(file)
         if (count <= 0) {
             file.delete()
@@ -158,6 +161,7 @@ class LibraryRepository @Inject constructor(
         notebookDao.allDeleted().forEach { nb ->
             notebookDao.delete(nb.id)
             noteStore.deleteNotebook(nb.id)
+            deletePdfFileIfUnreferenced(nb)
         }
     }
 
@@ -166,6 +170,15 @@ class LibraryRepository @Inject constructor(
         notebookDao.byId(id)?.takeIf { it.deletedAt > 0 }?.let {
             notebookDao.delete(id)
             noteStore.deleteNotebook(id)
+            deletePdfFileIfUnreferenced(it)
+        }
+    }
+
+    /** Imported PDFs live in files/pdfs/ — remove one only when nothing references it. */
+    private suspend fun deletePdfFileIfUnreferenced(nb: NotebookEntity) {
+        val path = nb.pdfPath ?: return
+        if (notebookDao.countByPdfPath(path) == 0) {
+            noteStore.pdfFile(path).delete()
         }
     }
 
@@ -194,6 +207,8 @@ class LibraryRepository @Inject constructor(
                 title = nb.title + " 2",
                 createdAt = now,
                 updatedAt = now,
+                deletedAt = 0L,
+                openedAt = 0L,
                 pageCount = pages.size
             )
         )
@@ -223,33 +238,18 @@ class LibraryRepository @Inject constructor(
             height = height
         )
         pageDao.insertAt(page)
-        notebookDao.byId(notebookId)?.let {
-            notebookDao.upsert(
-                it.copy(pageCount = it.pageCount + 1, updatedAt = System.currentTimeMillis())
-            )
-        }
+        notebookDao.incrementPageCount(notebookId, System.currentTimeMillis())
         return page
     }
 
     suspend fun insertPageEntity(page: PageEntity) {
         pageDao.insertAt(page)
-        notebookDao.byId(page.notebookId)?.let {
-            notebookDao.upsert(
-                it.copy(pageCount = it.pageCount + 1, updatedAt = System.currentTimeMillis())
-            )
-        }
+        notebookDao.incrementPageCount(page.notebookId, System.currentTimeMillis())
     }
 
     suspend fun deletePageEntity(page: PageEntity) {
         pageDao.deleteAt(page)
-        notebookDao.byId(page.notebookId)?.let {
-            notebookDao.upsert(
-                it.copy(
-                    pageCount = (it.pageCount - 1).coerceAtLeast(0),
-                    updatedAt = System.currentTimeMillis()
-                )
-            )
-        }
+        notebookDao.decrementPageCount(page.notebookId, System.currentTimeMillis())
     }
 
     suspend fun setTemplate(pageId: String, template: String) {
@@ -268,6 +268,7 @@ class LibraryRepository @Inject constructor(
     suspend fun duplicatePage(page: PageEntity): PageEntity {
         val copy = page.copy(id = noteStore.newId(), pageIndex = page.pageIndex + 1)
         pageDao.insertAt(copy)
+        notebookDao.incrementPageCount(page.notebookId, System.currentTimeMillis())
         return copy
     }
 

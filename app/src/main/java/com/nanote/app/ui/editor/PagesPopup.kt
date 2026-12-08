@@ -224,7 +224,10 @@ fun PagesPopupDialog(
                 Spacer(Modifier.height(10.dp))
 
                 // ---- Thumbnails grid ----
-                val bounds = remember { HashMap<Int, Rect>() }
+                // Bounds are keyed by page id (not grid index): indices shift on
+                // delete/duplicate while the popup is open and stale index-keyed
+                // rects would resolve the drop to the wrong page.
+                val bounds = remember { HashMap<String, Rect>() }
                 var dragging by remember { mutableStateOf(-1) }
                 var dragTarget by remember { mutableStateOf(-1) }
                 var dragCenter by remember { mutableStateOf(Offset.Zero) }
@@ -244,7 +247,7 @@ fun PagesPopupDialog(
                         val isCurrent = index == currentPage
                         Box(
                             modifier = Modifier
-                                .onGloballyPositioned { bounds[index] = it.boundsInRoot() }
+                                .onGloballyPositioned { bounds[page.id] = it.boundsInRoot() }
                         ) {
                             PageThumb(
                                 page = page,
@@ -263,7 +266,7 @@ fun PagesPopupDialog(
                                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                                 dragging = index
                                                 dragTarget = index
-                                                bounds[index]?.let { dragCenter = it.center }
+                                                bounds[page.id]?.let { dragCenter = it.center }
                                             },
                                             onDragEnd = {
                                                 if (dragging >= 0 && dragTarget >= 0 && dragging != dragTarget) {
@@ -277,6 +280,8 @@ fun PagesPopupDialog(
                                             change.consume()
                                             dragCenter += amount
                                             dragTarget = bounds.entries.firstOrNull { it.value.contains(dragCenter) }?.key
+                                                ?.let { id -> pages.indexOfFirst { it.id == id } }
+                                                ?.takeIf { it >= 0 }
                                                 ?: dragTarget
                                         }
                                     }

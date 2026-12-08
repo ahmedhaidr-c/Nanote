@@ -92,6 +92,18 @@ interface FolderDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(folder: FolderEntity)
 
+    // Targeted updates: INSERT OR REPLACE on an existing row deletes it first,
+    // which fires the notebooks.folderId ON DELETE SET NULL action and silently
+    // unfiles every notebook inside the folder. UPDATE never triggers that.
+    @Query("UPDATE folders SET name = :name WHERE id = :id")
+    suspend fun rename(id: String, name: String)
+
+    @Query("UPDATE folders SET colorIndex = :colorIndex WHERE id = :id")
+    suspend fun setColor(id: String, colorIndex: Int)
+
+    @Query("UPDATE folders SET parentId = :parentId WHERE id = :id")
+    suspend fun setParent(id: String, parentId: String?)
+
     @Query("DELETE FROM folders WHERE id = :id")
     suspend fun delete(id: String)
 
@@ -127,6 +139,19 @@ interface NotebookDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(notebook: NotebookEntity)
+
+    // Targeted page-count updates: INSERT OR REPLACE on an existing notebook
+    // row deletes it first, and the pages.notebookId ON DELETE CASCADE action
+    // wipes EVERY page of the notebook. Plain UPDATE statements are safe.
+    @Query("UPDATE notebooks SET pageCount = pageCount + 1, updatedAt = :at WHERE id = :id")
+    suspend fun incrementPageCount(id: String, at: Long)
+
+    @Query("UPDATE notebooks SET pageCount = MAX(pageCount - 1, 0), updatedAt = :at WHERE id = :id")
+    suspend fun decrementPageCount(id: String, at: Long)
+
+    /** Number of notebooks still referencing a stored PDF file (shared duplicates). */
+    @Query("SELECT COUNT(*) FROM notebooks WHERE pdfPath = :pdfPath")
+    suspend fun countByPdfPath(pdfPath: String): Int
 
     @Query("UPDATE notebooks SET favorite = :favorite, updatedAt = :updatedAt WHERE id = :id")
     suspend fun setFavorite(id: String, favorite: Boolean, updatedAt: Long)

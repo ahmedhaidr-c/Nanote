@@ -195,7 +195,10 @@ fun StylusTestScreen(onBack: () -> Unit) {
 
 @Composable
 private fun rememberLogLines(): List<String> {
-    val lines = androidx.compose.runtime.mutableStateListOf<String>()
+    // remember: without it a brand-new list is created on every recomposition
+    // while the LaunchedEffect keeps appending to the original orphaned one —
+    // the log would never display anything.
+    val lines = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateListOf<String>() }
     androidx.compose.runtime.LaunchedEffect(Unit) {
         StylusInputMonitor.eventLog.collect { msg ->
             lines.add(msg)

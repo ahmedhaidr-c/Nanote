@@ -194,10 +194,12 @@ object StylusInputMonitor {
                 val tool = event.getToolType(0)
                 if (tool == MotionEvent.TOOL_TYPE_STYLUS || tool == MotionEvent.TOOL_TYPE_ERASER) {
                     lastStylusActivityMs = SystemClock.uptimeMillis()
+                    // Only the pen lifting ends the pen state — a finger/palm
+                    // lifting mid-stroke must not zero the live pressure readouts.
+                    pressure = 0f
+                    tilt = 0f
+                    _liveState.value = _liveState.value.copy(active = false, pressure = 0f, tilt = 0f)
                 }
-                pressure = 0f
-                tilt = 0f
-                _liveState.value = _liveState.value.copy(active = false, pressure = 0f, tilt = 0f)
             }
         }
     }

@@ -352,7 +352,10 @@ fun NoteCanvas(
         val pid = s.selectedPageId ?: return false
         val content = s.contents[pid] ?: return false
         val selTop = layoutState.value.topOf(pid) ?: return false
-        val local = Offset(point.x, point.y - selTop)
+        val selLeft = layoutState.value.leftOf(pid) ?: 0f
+        // point is content-space; the bbox is page-local — subtract both edges
+        // (in paged mode every page has a different left offset).
+        val local = Offset(point.x - selLeft, point.y - selTop)
         val bb = SelectionGeometry.selectionBBox(content, s.selection) ?: return false
         val pad = 4f
         return local.x >= bb[0] - pad && local.x <= bb[2] + pad && local.y >= bb[1] - pad && local.y <= bb[3] + pad
@@ -432,10 +435,10 @@ fun NoteCanvas(
                     // is in range (hover included) with a short grace period;
                     // BALANCED ignores fingers while the stylus is (or was very
                     // recently) in use; OFF always lets the configured finger
-                    // mode apply. Real device events decide "stylus in use",
-                    // not device names.
+                    // mode apply. Only the DRAW finger action ever inks —
+                    // SCROLL and IGNORE must pan / do nothing.
                     val fingerCanDraw = isFinger && !stylusOnly &&
-                        fingerAction != FingerActionSettings.IGNORE &&
+                        fingerAction == FingerActionSettings.DRAW &&
                         when (palmRejection) {
                             PalmRejection.OFF -> true
                             PalmRejection.BALANCED -> !StylusInputMonitor.stylusActiveRecently()
@@ -576,6 +579,9 @@ fun NoteCanvas(
                     var upTime = down.uptimeMillis
 
                     fun processActive(active: androidx.compose.ui.input.pointer.PointerInputChange) {
+                        // The text-selection handles consume their drags — never ink
+                        // through them with the pen either.
+                        if (active.isConsumed) return
                         val pos = active.position
                         val delta = pos - lastPos
                         lastPos = pos
@@ -624,7 +630,7 @@ fun NoteCanvas(
                                 )
                             }
                             MODE_HANDLE -> {
-                                val lx = contentP.x
+                                val lx = contentP.x - pageLeft // page-local, like selectionResizeBegin
                                 val ly = contentP.y - pageTop
                                 if (handleKind == HANDLE_ROTATE) cb.value.selectionRotate(lx, ly)
                                 else cb.value.selectionResize(handleKind, lx, ly)
@@ -691,45 +697,43 @@ fun NoteCanvas(
                             continue
                         }
 
-                        if (mode != MODE_PAN && mode != MODE_ZOOM && pressed.size >= 2) {
-                            // second finger arrived while touch-drawing -> convert to pinch zoom
-                            when (mode) {
-                                MODE_DRAW -> {
-                                    if (drawingShape) {
-                                        liveShape = null
-                                        liveShapePageId = null
-                                    } else {
-                                        cb.value.strokeCancel()
-                                        liveStrokePageId = null
+                            if (mode != MODE_PAN && mode != MODE_ZOOM && pressed.size >= 2) {
+                                // second finger arrived while touch-drawing -> convert to pinch zoom
+                                when (mode) {
+                                    MODE_DRAW -> {
+                                        if (drawingShape) {
+                                            liveShape = null
+                                            liveShapePageId = null
+                                        } else {
+                                            cb.value.strokeCancel()
+                                            liveStrokePageId = null
+                                        }
+                                    }
+                                    MODE_ERASE -> cb.value.endErase()
+                                    MODE_LASSO -> {
+                                        cb.value.lassoEnd()
+                                        lassoPageId = null
+                                    }
+                                    MODE_MOVE -> cb.value.endSelectionMove()
+                                    MODE_LASER -> cb.value.laserEnd()
+                                    MODE_HANDLE -> cb.value.selectionTransformEnd()
+                                    MODE_PLACE -> cb.value.placeEnd()
+                                    MODE_TEXTDRAG -> {
+                                        val r = liveTextRect
+                                        liveTextRect = null
+                                        val dragPage = pageId
+                                        if (dragPage != null) {
+                                            if (farMoved && r != null && (r[2] - r[0]) > 40f) {
+                                                cb.value.onTextDrag(dragPage, r[0], r[1], (r[2] - r[0]).coerceAtLeast(80f))
+                                            } else {
+                                                cb.value.onTap(dragPage, textDragStart.x, textDragStart.y)
+                                            }
+                                        }
                                     }
                                 }
-                                MODE_ERASE -> cb.value.endErase()
-                                MODE_LASSO -> {
-                                    cb.value.lassoEnd()
-                                    lassoPageId = null
-                                }
-                                MODE_MOVE -> cb.value.endSelectionMove()
-                                MODE_LASER -> cb.value.laserEnd()
-                                MODE_HANDLE -> cb.value.selectionTransformEnd()
-                        MODE_PLACE -> cb.value.placeEnd()
-                        MODE_TEXTDRAG -> {
-                            val r = liveTextRect
-                            liveTextRect = null
-                            val dragPage = pageId
-                            if (dragPage != null) {
-                                if (farMoved && r != null && (r[2] - r[0]) > 40f) {
-                                    cb.value.onTextDrag(dragPage, r[0], r[1], (r[2] - r[0]).coerceAtLeast(80f))
-                                } else {
-                                    cb.value.onTap(dragPage, textDragStart.x, textDragStart.y)
-                                }
+                                mode = MODE_ZOOM
+                                continue
                             }
-                        }
-                                MODE_PLACE -> cb.value.placeEnd()
-                                MODE_TEXTDRAG -> liveTextRect = null
-                            }
-                            mode = MODE_ZOOM
-                            continue
-                        }
 
                         if (mode == MODE_IGNORE) {
                             continue
@@ -746,6 +750,9 @@ fun NoteCanvas(
                                 zoom.panBy(c.position - c.previousPosition)
                                 velocity.addPosition(c.uptimeMillis, c.position)
                                 lastPos = c.position
+                                // Real movement enables the inertia fling and stops
+                                // quick flicks from being misread as taps below.
+                                if ((c.position - down.position).getDistance() > 3f) farMoved = true
                             } else if (pressed.size >= 2) {
                                 val a = pressed[0]
                                 val b = pressed[1]
@@ -758,9 +765,11 @@ fun NoteCanvas(
                                 val two = st.value.stylus.twoFingerAction
                                 if (two != com.nanote.app.data.TwoFingerAction.PAN_ONLY && prevSpread > 1f) {
                                     zoom.zoomBy(curSpread / prevSpread, curCentroid)
+                                    farMoved = true
                                 }
                                 if (two != com.nanote.app.data.TwoFingerAction.ZOOM_ONLY) {
                                     zoom.panBy(curCentroid - prevCentroid)
+                                    farMoved = true
                                 }
                                 lastPos = curCentroid
                             }
@@ -898,16 +907,29 @@ fun NoteCanvas(
         }) {
             val visTop = (-zoom.offset.y / zoom.scale) - 80f
             val visBottom = (size.height - zoom.offset.y) / zoom.scale + 80f
+            val visLeft = (-zoom.offset.x / zoom.scale) - 80f
+            val visRight = (size.width - zoom.offset.x) / zoom.scale + 80f
 
             layout.pages.forEachIndexed { index, page ->
                 val top = layout.tops[index]
                 if (top + page.height < visTop || top > visBottom) return@forEachIndexed
+                // In paged mode all pages share one top — cull horizontally too,
+                // otherwise every page of the strip is drawn each frame.
+                val left = layout.lefts[index]
+                if (left + page.width < visLeft || left > visRight) return@forEachIndexed
 
                 val content = state.contents[page.id] ?: PageContentDto.EMPTY
                 val version = state.versions[page.id] ?: 0L
                 var cached = pictureCache[page.id]
                 if (cached == null || cached.first != version) {
-                    if (pictureCache.size > 24) pictureCache.clear()
+                    if (pictureCache.size > 24) {
+                        // Trim to the pages that still exist instead of wiping the
+                        // whole cache (a full clear makes every visible page
+                        // re-record its picture on the same frame).
+                        val live = layout.pages.mapTo(HashSet()) { it.id }
+                        pictureCache.keys.retainAll(live)
+                        if (pictureCache.size > 24) pictureCache.clear()
+                    }
                     val picture = PagePainter.recordPagePicture(
                         page, content, state.bitmaps[page.id]
                     ) { rel -> cb.value.imageDecoder(rel) }
@@ -915,7 +937,6 @@ fun NoteCanvas(
                     pictureCache[page.id] = cached
                 }
 
-                val left = layout.lefts[index]
                 drawIntoCanvas { c ->
                     c.nativeCanvas.save()
                     c.nativeCanvas.translate(left, top)

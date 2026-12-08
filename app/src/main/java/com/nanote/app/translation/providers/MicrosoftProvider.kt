@@ -41,7 +41,9 @@ class MicrosoftProvider @Inject constructor(
         }
         val headers = buildMap {
             put("Ocp-Apim-Subscription-Key", key)
-            put("Ocp-Apim-Subscription-Region", region)
+            // An empty region header makes Azure reject global-resource keys
+            // with a 400 — only send it when one is actually configured.
+            if (region.isNotBlank()) put("Ocp-Apim-Subscription-Region", region)
         }
         val url = "https://api.cognitive.microsofttranslator.com/translate?api-version=3.0&to=$target" +
             (if (source != "auto") "&from=$source" else "")

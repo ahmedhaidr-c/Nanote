@@ -13,7 +13,9 @@ class TtsSpeaker @Inject constructor(
     @ApplicationContext private val context: Context
 ) {
     private var tts: TextToSpeech? = null
-    private var ready = false
+    // Written from the TTS init callback (binder thread), read from the UI
+    // thread — must be volatile to be visible.
+    @Volatile private var ready = false
 
     private fun ensure() {
         if (tts != null) return

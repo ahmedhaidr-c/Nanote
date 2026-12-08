@@ -35,31 +35,66 @@ class LibreTranslateProvider @Inject constructor(
             return TranslationOutcome.Failure("Set a LibreTranslate instance URL in Translation settings", TranslationOutcome.Cause.CONFIG)
         }
         val key = store.apiKey(TranslationProviderId.LIBRETRANSLATE)
-        val body = buildString {
+        // Build the JSON properly — a key containing " or \ must not break the
+        // request body (and gets a clear error instead of a misleading 400).
+        fun jsonFor(piece: String): String = buildString {
             append("{\"q\":")
-            append(Json.encodeToString(kotlinx.serialization.serializer<String>(), text))
-            append(",\"source\":\"").append(if (source == "auto") "auto" else source)
-            append("\",\"target\":\"").append(target)
-            append("\",\"format\":\"text\"")
-            if (key.isNotBlank()) append(",\"api_key\":\"").append(key).append("\"")
+            append(Json.encodeToString(kotlinx.serialization.serializer<String>(), piece))
+            append(",\"source\":")
+            append(Json.encodeToString(kotlinx.serialization.serializer<String>(), if (source == "auto") "auto" else source))
+            append(",\"target\":")
+            append(Json.encodeToString(kotlinx.serialization.serializer<String>(), target))
+            append(",\"format\":\"text\"")
+            if (key.isNotBlank()) {
+                append(",\"api_key\":")
+                append(Json.encodeToString(kotlinx.serialization.serializer<String>(), key))
+            }
             append("}")
         }
+        // Official instances cap q around 5k chars — chunk long texts at
+        // sentence boundaries (same strategy as MyMemory).
+        val pieces = chunk(text, 4800, 40) ?: return TranslationOutcome.Failure("Text too long for LibreTranslate (max ~4800 characters per request)")
         return try {
-            val (code, resp) = Http.post("$base/translate", body, "application/json")
-            when {
-                code == 200 -> {
-                    val translated = Json.parseToJsonElement(resp).jsonObject["translatedText"]?.jsonPrimitive?.content
-                    if (translated.isNullOrBlank()) TranslationOutcome.Failure("LibreTranslate returned no translation")
-                    else TranslationOutcome.Success(translated)
+            val results = ArrayList<String>(pieces.size)
+            for (piece in pieces) {
+                if (piece.isBlank()) continue
+                val (code, resp) = Http.post("$base/translate", jsonFor(piece), "application/json")
+                when {
+                    code == 200 -> {
+                        val translated = Json.parseToJsonElement(resp).jsonObject["translatedText"]?.jsonPrimitive?.content
+                        if (translated.isNullOrBlank())
+                            return TranslationOutcome.Failure("LibreTranslate returned no translation")
+                        results.add(translated)
+                    }
+                    code == 403 || code == 401 -> return TranslationOutcome.Failure("LibreTranslate rejected the API key", TranslationOutcome.Cause.BAD_KEY)
+                    else -> return TranslationOutcome.Failure("LibreTranslate error HTTP $code")
                 }
-                code == 403 || code == 401 -> TranslationOutcome.Failure("LibreTranslate rejected the API key", TranslationOutcome.Cause.BAD_KEY)
-                else -> TranslationOutcome.Failure("LibreTranslate error HTTP $code")
             }
+            TranslationOutcome.Success(results.joinToString(" "))
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
             TranslationOutcome.Failure(noNetworkOrMessage(e), TranslationOutcome.Cause.NO_NETWORK)
         }
+    }
+
+    /** Splits [text] into <=[maxLen] pieces at sentence/word boundaries; null if too long. */
+    private fun chunk(text: String, maxLen: Int, maxChunks: Int): List<String>? {
+        if (text.length <= maxLen) return listOf(text)
+        val pieces = ArrayList<String>()
+        var remaining = text
+        while (remaining.isNotEmpty()) {
+            if (remaining.length <= maxLen) { pieces.add(remaining); break }
+            val window = remaining.substring(0, maxLen)
+            val cut = window.lastIndexOfAny(charArrayOf('.', '!', '?', '،', '۔', '\n'))
+                .takeIf { it > maxLen / 3 } ?: window.lastIndexOf(' ').takeIf { it > 0 }
+                ?: (maxLen - 1)
+            val piece = remaining.substring(0, cut + 1).trim()
+            if (piece.isNotEmpty()) pieces.add(piece)
+            remaining = remaining.substring(cut + 1).trim()
+            if (pieces.size >= maxChunks && remaining.isNotEmpty()) return null
+        }
+        return pieces
     }
 
     /** Fetches the supported languages of the configured instance (settings screen). */

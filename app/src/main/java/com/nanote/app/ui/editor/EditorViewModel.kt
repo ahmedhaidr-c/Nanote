@@ -420,7 +420,7 @@ class EditorViewModel @Inject constructor(
         viewModelScope.launch {
             val pages = _state.value.pages
                 .filter { it.id in lastVisibleIds && it.pdfPageIndex >= 0 }
-                .take(4)
+                .take(8)
             pages.forEach { page ->
                 val target = pdfTargetWidth(page, currentZoom)
                 val existing = _state.value.bitmaps[page.id]
@@ -437,6 +437,14 @@ class EditorViewModel @Inject constructor(
                         )
                     }
                 }
+            }
+            // Keep only the visible pages' bitmaps in the UI state — otherwise the
+            // map grows without bound while scrolling a long PDF (each high-tier
+            // page is ~30MB) and the app runs out of memory. The renderer's LRU
+            // still holds them, so scrolling back is cheap.
+            _state.update { s ->
+                if (s.bitmaps.size <= pages.size) s
+                else s.copy(bitmaps = s.bitmaps.filterKeys { it in lastVisibleIds })
             }
         }
     }
@@ -479,6 +487,23 @@ class EditorViewModel @Inject constructor(
     fun setToolConfig(tool: Tool, config: PenConfig) {
         _state.update { it.copy(penConfigs = it.penConfigs + (tool to config)) }
         persistToolSettings()
+    }
+
+    /**
+     * The eraser radius is driven by the universal stylus setting, so the tool
+     * dock's size slider routes through here and keeps both in sync (the
+     * per-tool config is updated too so the slider reflects the value).
+     */
+    fun setEraserSize(sizePx: Float) {
+        val size = sizePx.coerceIn(6f, 60f)
+        _state.update { s ->
+            val cfg = s.penConfigs[Tool.ERASER]
+            s.copy(
+                stylus = s.stylus.copy(eraserSize = size),
+                penConfigs = if (cfg != null) s.penConfigs + (Tool.ERASER to cfg.copy(size = size)) else s.penConfigs
+            )
+        }
+        viewModelScope.launch { settingsRepo.setStylusSettings(_state.value.stylus) }
     }
 
     fun setToolbarTools(tools: List<String>) {
@@ -1449,7 +1474,10 @@ class EditorViewModel @Inject constructor(
             val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             val canvas = android.graphics.Canvas(bmp)
             canvas.drawColor(android.graphics.Color.WHITE)
-            canvas.translate(pad - bb[0], pad - bb[1])
+            // Scale first, then translate: a point p must land at
+            // pad + (p - bb) * scale, so the selection is fully inside the
+            // bitmap no matter where it sits on the page.
+            canvas.translate(pad - bb[0] * scale, pad - bb[1] * scale)
             canvas.scale(scale, scale)
             strokes.forEach { st ->
                 PagePainter.drawPreviewStroke(
@@ -1718,17 +1746,25 @@ class EditorViewModel @Inject constructor(
         val textElementId: String? = null
     )
 
+    /** Generation guard: only the newest search may deliver results. */
+    private val searchGeneration = java.util.concurrent.atomic.AtomicInteger(0)
+
     /** Searches the real text of the document (PDF layer + OCR + text elements). */
     fun searchDocument(
         query: String,
         onResults: (List<SearchHit>, Boolean) -> Unit
     ) {
+        val gen = searchGeneration.incrementAndGet()
         viewModelScope.launch {
+            // Debounce: the sheet fires a search per keystroke; extracting PDF
+            // words is expensive, so give fast typists a moment to finish.
+            kotlinx.coroutines.delay(250)
+            if (searchGeneration.get() != gen) return@launch
             val results = ArrayList<SearchHit>()
             val s = _state.value
             val q = query.trim()
             if (q.length < 2) {
-                onResults(emptyList(), true)
+                if (searchGeneration.get() == gen) onResults(emptyList(), true)
                 return@launch
             }
             val file = notebook
@@ -1736,6 +1772,7 @@ class EditorViewModel @Inject constructor(
                 ?.let { repo.pdfFileFor(it) }
 
             s.pages.forEachIndexed { pageIndex, page ->
+                if (searchGeneration.get() != gen) return@launch // superseded — stop early
                 if (results.size >= 120) return@forEachIndexed
                 // PDF words (text layer or OCR)
                 if (page.pdfPageIndex >= 0 && file != null) {
@@ -1753,9 +1790,9 @@ class EditorViewModel @Inject constructor(
                         results.addAll(hits.map { it.copy(textElementId = t.id) })
                     }
                 }
-                onResults(results.toList(), false)
+                if (searchGeneration.get() == gen) onResults(results.toList(), false)
             }
-            onResults(results.toList(), true)
+            if (searchGeneration.get() == gen) onResults(results.toList(), true)
         }
     }
 
@@ -1844,21 +1881,33 @@ class EditorViewModel @Inject constructor(
 
     fun duplicatePage(index: Int) {
         viewModelScope.launch {
-            val s = _state.value
-            val page = s.pages.getOrNull(index) ?: return@launch
-            val content = s.contents[page.id] ?: PageContentDto.EMPTY
+            val page = _state.value.pages.getOrNull(index) ?: return@launch
+            val content = _state.value.contents[page.id] ?: PageContentDto.EMPTY
             val copy = repo.duplicatePage(page)
             noteStore.saveAll(notebookId, mapOf(copy.id to content))
-            val newList = ArrayList<PageEntity>(s.pages.size + 1)
-            newList.addAll(s.pages)
-            newList.add((index + 1).coerceAtMost(newList.size), copy)
-            val reindexed = newList.mapIndexed { i, p -> p.copy(pageIndex = i) }
+            // Rebuild the list from the LIVE state inside the update — the DB
+            // suspension above may have raced with a concurrent delete/move and a
+            // stale snapshot would resurrect deleted pages in the UI.
+            var vanished = false
             _state.update { st ->
-                st.copy(
-                    pages = reindexed,
-                    contents = st.contents + (copy.id to content),
-                    versions = st.versions + (copy.id to 1L)
-                )
+                val srcIdx = st.pages.indexOfFirst { it.id == page.id }
+                if (srcIdx < 0) {
+                    vanished = true
+                    st
+                } else {
+                    val newList = ArrayList<PageEntity>(st.pages.size + 1)
+                    newList.addAll(st.pages)
+                    newList.add((srcIdx + 1).coerceAtMost(newList.size), copy)
+                    st.copy(
+                        pages = newList.mapIndexed { i, p -> p.copy(pageIndex = i) },
+                        contents = st.contents + (copy.id to content),
+                        versions = st.versions + (copy.id to 1L)
+                    )
+                }
+            }
+            if (vanished) {
+                // Source was deleted while we were duplicating — drop the copy too.
+                repo.deletePageEntity(copy)
             }
         }
     }
@@ -1891,42 +1940,50 @@ class EditorViewModel @Inject constructor(
     /** Duplicates the given pages (copies their content too), inserting after them. */
     fun duplicatePages(indices: List<Int>) {
         viewModelScope.launch {
-            val s = _state.value
             val sorted = indices.distinct().sorted()
             if (sorted.isEmpty()) return@launch
             val added = ArrayList<Pair<PageEntity, PageContentDto>>()
-            // Work on a growing list so indexes stay valid.
-            var list = ArrayList<PageEntity>(s.pages)
-            sorted.forEach { idx ->
-                val page = list.getOrNull(idx) ?: return@forEach
-                val content = s.contents[page.id] ?: PageContentDto.EMPTY
+            // Duplicate in the DB first; the UI list is rebuilt from the live
+            // state inside the update (races with deletes would otherwise show
+            // ghost pages that vanish on reopen).
+            for (idx in sorted) {
+                val page = _state.value.pages.getOrNull(idx) ?: continue
+                val content = _state.value.contents[page.id] ?: PageContentDto.EMPTY
                 val copy = repo.duplicatePage(page)
                 noteStore.saveAll(notebookId, mapOf(copy.id to content))
-                list.add((idx + 1).coerceAtMost(list.size), copy)
                 added.add(copy to content)
             }
-            val reindexed = list.mapIndexed { i, p -> p.copy(pageIndex = i) }
-            repo.reorderPages(reindexed)
             _state.update { st ->
+                val list = ArrayList<PageEntity>(st.pages)
+                added.forEach { (src, _) ->
+                    val at = list.indexOfFirst { it.id == src.id }
+                    if (at >= 0) list.add(at + 1, src) else list.add(src)
+                }
                 st.copy(
-                    pages = reindexed,
+                    pages = list.mapIndexed { i, p -> p.copy(pageIndex = i) },
                     contents = st.contents + added.associate { it.first.id to it.second },
                     versions = st.versions + added.associate { it.first.id to 1L }
                 )
             }
+            repo.reorderPages(_state.value.pages)
         }
     }
 
     fun movePage(from: Int, to: Int) {
         viewModelScope.launch {
-            val s = _state.value
-            if (from == to || from !in s.pages.indices || to !in s.pages.indices) return@launch
-            val pages = s.pages.toMutableList()
-            val page = pages.removeAt(from)
-            pages.add(to, page)
-            val reindexed = pages.mapIndexed { i, p -> p.copy(pageIndex = i) }
-            repo.reorderPages(reindexed)
-            _state.update { it.copy(pages = reindexed) }
+            var moved: List<PageEntity>? = null
+            _state.update { st ->
+                if (from == to || from !in st.pages.indices || to !in st.pages.indices) st
+                else {
+                    val pages = st.pages.toMutableList()
+                    val page = pages.removeAt(from)
+                    pages.add(to, page)
+                    val list = pages.mapIndexed { i, p -> p.copy(pageIndex = i) }
+                    moved = list
+                    st.copy(pages = list)
+                }
+            }
+            moved?.let { repo.reorderPages(it) }
         }
     }
 
@@ -2413,8 +2470,12 @@ class EditorViewModel @Inject constructor(
     /** Replaces the bitmap of the selected image, keeping position, size, rotation and style. */
     fun replaceSelectedImage(uri: Uri) {
         viewModelScope.launch {
-            val res = noteStore.importImage(notebookId, uri) ?: return@launch
-            updateSelectedImage { it.copy(path = res.first) }
+            beginImageEdit()
+            val res = noteStore.importImage(notebookId, uri)
+            if (res != null) {
+                updateSelectedImage { it.copy(path = res.first) }
+            }
+            endImageEdit()
         }
     }
 
@@ -2463,7 +2524,10 @@ class EditorViewModel @Inject constructor(
                     pages = s.pages.filter { it.id != page.id }.reindexed(),
                     currentPage = s.currentPage.coerceAtMost(
                         (s.pages.size - 2).coerceAtLeast(0)
-                    )
+                    ),
+                    // The deleted page's PDF bitmap is not needed anymore; undo
+                    // re-renders it from the renderer cache.
+                    bitmaps = s.bitmaps - page.id
                 )
             }
             pushUndo(UndoOp.PageRemoved(page, index))
@@ -2865,8 +2929,12 @@ class EditorViewModel @Inject constructor(
         }
         if (toSave.isEmpty()) return
         viewModelScope.launch {
-            noteStore.saveAll(notebookId, toSave)
-            if (synchronized(dirtyPages) { dirtyPages.isEmpty() }) {
+            val failed = noteStore.saveAll(notebookId, toSave)
+            if (failed.isNotEmpty()) {
+                // Disk error: keep the pages marked dirty so the next autosave
+                // tick retries instead of silently losing the edits.
+                synchronized(dirtyPages) { dirtyPages.addAll(failed) }
+            } else if (synchronized(dirtyPages) { dirtyPages.isEmpty() }) {
                 saveState.value = SaveState.SAVED
             }
             notebook?.let { repo.touchNotebook(it.id, _state.value.currentPage) }
@@ -2888,11 +2956,16 @@ class EditorViewModel @Inject constructor(
             dirtyPages.clear()
         }
         if (toSave.isNotEmpty()) {
-            kotlinx.coroutines.runBlocking {
-                noteStore.saveAll(notebookId, toSave)
+            // Best effort — never crash the app on exit if the disk fails.
+            runCatching {
+                kotlinx.coroutines.runBlocking {
+                    noteStore.saveAll(notebookId, toSave)
+                }
             }
         }
-        kotlinx.coroutines.runBlocking { pdfRender.close() }
+        runCatching {
+            kotlinx.coroutines.runBlocking { pdfRender.close() }
+        }
         super.onCleared()
     }
 }

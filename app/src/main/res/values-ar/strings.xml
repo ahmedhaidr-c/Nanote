@@ -336,6 +336,7 @@
 
     <!-- الشريط العلوي -->
     <string name="autosaved">تم حفظ كل التغييرات</string>
+    <string name="saved">تم الحفظ</string>
     <string name="search_document">بحث في المستند</string>
     <string name="search_hint">ابحث عن نص في هذا المستند…</string>
     <string name="searching">جارٍ البحث…</string>

@@ -127,7 +127,9 @@ class MainActivity : ComponentActivity() {
                 // First launch: the full NA → NaNote introduction. Later launches: a
                 // short NA splash so the app still opens quickly.
                 val motion = com.nanote.app.ui.theme.rememberMotionEnabled(settings.reduceMotion)
-                var splashDone by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+                // rememberSaveable: a rotation or locale recreate() must not replay
+                // the splash over an already-running app.
+                var splashDone by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
                 androidx.compose.runtime.CompositionLocalProvider(com.nanote.app.ui.theme.LocalMotion provides motion) {
                     Box(modifier = Modifier.fillMaxSize()) {
                         NanoteApp()

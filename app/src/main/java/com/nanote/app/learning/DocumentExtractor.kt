@@ -52,7 +52,9 @@ class DocumentExtractor @Inject constructor(
         val sourceName: String,
         val isScanned: Boolean,
         val pageCount: Int,
-        val notebookId: String? = null
+        val notebookId: String? = null,
+        /** Local copy of the source PDF (SAF imports) — kept for the OCR pass. */
+        val file: File? = null
     ) {
         val allText: String get() = pages.joinToString("\n\n") { it.second }
         val charCount: Int get() = pages.sumOf { it.second.length }
@@ -187,7 +189,7 @@ class DocumentExtractor @Inject constructor(
                 onProgress(i + 1, count)
             }
             val isScanned = count > 0 && emptyPages * 2 > count
-            ExtractedDoc(pages, SourceKind.PDF, sourceName, isScanned, count, notebookId)
+            ExtractedDoc(pages, SourceKind.PDF, sourceName, isScanned, count, notebookId, file = file)
         }
     }
 
@@ -205,8 +207,10 @@ class DocumentExtractor @Inject constructor(
         doc.pages.forEachIndexed { i, (index, existing) ->
             coroutineContext.ensureActive()
             val text = if (existing.isBlank()) {
+                // NOTE: the rendered bitmap belongs to PdfRenderManager's shared
+                // LRU cache — never recycle it here.
                 val bmp = pdfRender.renderPage(file, index - 1, 1200)
-                val t = bmp?.let { b -> runCatching { ocr.recognizeText(b) }.getOrNull().also { b.recycle() } }
+                val t = bmp?.let { b -> runCatching { ocr.recognizeText(b) }.getOrNull() }
                 if (!t.isNullOrBlank()) recovered++
                 t ?: ""
             } else existing
@@ -229,10 +233,19 @@ class DocumentExtractor @Inject constructor(
         when {
             name.endsWith(".pdf", true) || guessMime(uri) == "application/pdf" -> {
                 val tmp = File(context.cacheDir, "study_${System.currentTimeMillis()}.pdf")
-                if (!noteStore.copyUriToFile(uri, tmp)) return@withContext null
-                val result = extractPdf(tmp, name.removeSuffix(".pdf"), null, onProgress)
-                tmp.delete()
-                result
+                if (!noteStore.copyUriToFile(uri, tmp)) {
+                    tmp.delete()
+                    return@withContext null
+                }
+                try {
+                    // Keep the local copy around in the doc: the optional OCR pass
+                    // re-renders pages from it (the SAF stream can't be re-read
+                    // once the picker is closed).
+                    extractPdf(tmp, if (name.endsWith(".pdf", true)) name.dropLast(4) else name, null, onProgress)
+                } catch (t: Throwable) {
+                    tmp.delete()
+                    throw t
+                }
             }
             name.endsWith(".docx", true) || guessMime(uri)?.contains("wordprocessingml") == true -> {
                 context.contentResolver.openInputStream(uri)?.use { input ->

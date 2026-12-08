@@ -79,7 +79,12 @@ class PdfRenderManager @Inject constructor(
         withContext(Dispatchers.IO) {
             mutex.withLock {
                 val key = "${file.absolutePath}#$index@$targetWidthPx"
-                cache.get(key)?.let { return@withLock it }
+                // The cached bitmap is SHARED with every caller — never recycle
+                // it outside this class. Skip (and evict) entries that some
+                // caller recycled anyway.
+                cache.get(key)?.let { hit ->
+                    if (!hit.isRecycled) return@withLock hit else cache.remove(key)
+                }
                 val temporary = openPath != file.absolutePath
                 try {
                     // Bind the renderer to the requested file (thumbnails are
@@ -91,16 +96,23 @@ class PdfRenderManager @Inject constructor(
                         val w = (page.width * scale).toInt().coerceAtLeast(1)
                         val h = (page.height * scale).toInt().coerceAtLeast(1)
                         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                        bmp.eraseColor(Color.WHITE)
-                        page.render(
-                            bmp,
-                            null,
-                            Matrix().apply { setScale(scale, scale) },
-                            PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY
-                        )
-                        cache.put(key, bmp)
-                        bmp
+                        try {
+                            bmp.eraseColor(Color.WHITE)
+                            page.render(
+                                bmp,
+                                null,
+                                Matrix().apply { setScale(scale, scale) },
+                                PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY
+                            )
+                            cache.put(key, bmp)
+                            bmp
+                        } catch (t: Throwable) {
+                            bmp.recycle()
+                            throw t
+                        }
                     }
+                } catch (c: kotlinx.coroutines.CancellationException) {
+                    throw c
                 } catch (t: Throwable) {
                     null
                 } finally {

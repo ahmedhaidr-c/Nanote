@@ -173,6 +173,30 @@ class TranslationEngine @Inject constructor(
         targetOverride: String? = null,
         onState: (TranslationUiState) -> Unit
     ) {
+        // Cancel the previous request if still running.
+        jobMutex.withLock { runningJob?.cancel() }
+        val job = kotlinx.coroutines.currentCoroutineContext()[Job]
+        jobMutex.withLock { runningJob = job }
+        try {
+            translateCore(text, settings, dictionary, sourceOverride, targetOverride, onState)
+        } finally {
+            jobMutex.withLock { if (runningJob === job) runningJob = null }
+        }
+    }
+
+    /**
+     * The translation pipeline WITHOUT the per-request job management — used
+     * by document translation, which runs many chunks inside ONE coroutine and
+     * must never cancel its own job.
+     */
+    private suspend fun translateCore(
+        text: String,
+        settings: TranslationSettings,
+        dictionary: List<DictionaryEntry>,
+        sourceOverride: String? = null,
+        targetOverride: String? = null,
+        onState: (TranslationUiState) -> Unit
+    ) {
         val target = targetOverride ?: settings.targetLanguage
         val sourcePref = sourceOverride ?: if (settings.autoDetect) "auto" else settings.sourceLanguage
         var state = TranslationUiState(
@@ -190,7 +214,6 @@ class TranslationEngine @Inject constructor(
         microsoft.region = settings.microsoftRegion
         MyMemoryEmail.value = settings.myMemoryEmail
 
-        // Online provider + no network → fail fast with a clear message.
         if (provider.requiresNetwork && !isOnline()) {
             onState(state.copy(loading = false, error = "No internet connection — enable Wi-Fi/mobile data or use the on-device provider"))
             return
@@ -199,12 +222,6 @@ class TranslationEngine @Inject constructor(
             onState(state.copy(loading = false, error = "Provider \"${provider.displayName}\" is not configured yet — open Translation settings"))
             return
         }
-
-        // Cancel the previous request if still running.
-        jobMutex.withLock { runningJob?.cancel() }
-
-        val job = kotlinx.coroutines.currentCoroutineContext()[Job]
-        jobMutex.withLock { runningJob = job }
 
         try {
             // 1. Detect the source language.
@@ -267,8 +284,10 @@ class TranslationEngine @Inject constructor(
                     onState(state.copy(loading = false, error = outcome.message))
                 }
             }
-        } finally {
-            jobMutex.withLock { if (runningJob === job) runningJob = null }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            onState(state.copy(loading = false, error = e.message ?: "Translation failed"))
         }
     }
 
@@ -310,7 +329,7 @@ class TranslationEngine @Inject constructor(
         for ((i, chunk) in chunks.withIndex()) {
             if (isCancelled()) return false
             var result: String? = null
-            translate(chunk, settings, dictionary, onState = { s ->
+            translateCore(chunk, settings, dictionary, onState = { s ->
                 s.translated?.let { result = it }
             })
             if (result == null) return false

@@ -124,7 +124,10 @@ class MyMemoryProvider @Inject constructor() : TranslationProvider {
             val cut = window.lastIndexOfAny(charArrayOf('.', '!', '?', '،', '۔', '\n'))
                 .takeIf { it > maxLen / 3 } ?: window.lastIndexOf(' ').takeIf { it > 0 }
                 ?: (maxLen - 1)
-            pieces.add(remaining.substring(0, cut + 1).trim())
+            val piece = remaining.substring(0, cut + 1).trim()
+            // A window of only spaces would send an empty q and fail the whole
+            // request with a confusing API error — skip it.
+            if (piece.isNotEmpty()) pieces.add(piece)
             remaining = remaining.substring(cut + 1).trim()
             if (pieces.size >= maxChunks && remaining.isNotEmpty()) return null
         }

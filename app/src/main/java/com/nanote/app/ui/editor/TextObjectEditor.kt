@@ -609,10 +609,16 @@ private fun insertLinePrefix(dto: TextDto, value: TextFieldValue, prefix: String
         else -> prefix + line
     }
     val newText = text.substring(0, lineStart) + newLine + text.substring(lineEndIdx)
+    val shift = newLine.length - line.length
     return dto.copy(text = newText, spans = dto.spans.map { sp ->
         when {
-            sp.start >= lineEndIdx -> sp.copy(start = sp.start + (newLine.length - line.length), end = sp.end + (newLine.length - line.length))
-            sp.start >= lineStart -> sp.copy(end = sp.end + (newLine.length - line.length))
+            // Span starts after the edited line: move both ends.
+            sp.start >= lineEndIdx -> sp.copy(start = sp.start + shift, end = sp.end + shift)
+            // Span starts inside the line: keep start, grow/shrink the end.
+            sp.start >= lineStart -> sp.copy(end = sp.end + shift)
+            // Span starts before the line but reaches across its end (e.g. bold
+            // from an earlier line continuing into this one): shift the end too.
+            sp.end > lineEndIdx -> sp.copy(end = sp.end + shift)
             else -> sp
         }
     })

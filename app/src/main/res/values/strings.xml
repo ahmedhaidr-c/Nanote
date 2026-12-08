@@ -336,6 +336,7 @@
 
     <!-- Editor top bar -->
     <string name="autosaved">All changes saved</string>
+    <string name="saved">Saved</string>
     <string name="search_document">Search in document</string>
     <string name="search_hint">Find text in this document…</string>
     <string name="searching">Searching…</string>

@@ -45,21 +45,24 @@ class ThumbnailRenderer @Inject constructor(
                 val bmp: Bitmap? = if (nb.kind == "PDF") {
                     val file = repo.pdfFileFor(nb) ?: return@runCatching null
                     val rendered = pdfRender.renderPage(file, 0, targetWidthPx) ?: return@runCatching null
-                    // Stamp the annotations of the first PDF page on top.
+                    // Stamp the annotations of the first PDF page on top — on a
+                    // COPY: the rendered bitmap belongs to the shared PDF render
+                    // cache and must stay clean for the editor.
                     val page = first?.takeIf { it.pdfPageIndex == 0 }
                         ?: pages.firstOrNull { it.pdfPageIndex == 0 }
                     if (page != null) {
                         val content = contentOf(nb.id, pages, page.id)
                         if (!content.isEmptyContent) {
-                            val scale = rendered.width / page.width.coerceAtLeast(1f)
-                            val c = Canvas(rendered)
+                            val stamped = rendered.copy(rendered.config ?: Bitmap.Config.ARGB_8888, false)
+                            val scale = stamped.width / page.width.coerceAtLeast(1f)
+                            val c = Canvas(stamped)
                             c.save()
                             c.scale(scale, scale)
                             PagePainter.drawInkOnly(c, content, { null })
                             c.restore()
-                        }
-                    }
-                    rendered
+                            stamped
+                        } else rendered
+                    } else rendered
                 } else {
                     val page = first ?: return@runCatching null
                     val content = contentOf(nb.id, pages, page.id)

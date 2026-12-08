@@ -16,7 +16,6 @@ import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
 import com.tom_roush.pdfbox.pdmodel.graphics.image.LosslessFactory
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import java.io.File
 import javax.inject.Inject
@@ -64,25 +63,28 @@ class PdfOps @Inject constructor(
             exportAnnotatedPdf(notebookId, pdfPath, pages, contents, out)
         } else {
             val doc = PdfDocument()
-            pages.forEachIndexed { i, page ->
-                val content = contents[page.id] ?: PageContentDto.EMPTY
-                val info = PdfDocument.PageInfo.Builder(
-                    page.width.toInt().coerceAtLeast(50),
-                    page.height.toInt().coerceAtLeast(50),
-                    i + 1
-                ).create()
-                val p = doc.startPage(info)
-                // The platform PDF canvas is a software recorder: highlighters are
-                // flattened as a flat translucent region (no page base to tint).
-                PagePainter.drawPageContent(
-                    p.canvas, page, content,
-                    imageLoader = { rel -> noteStore.decodeImage(notebookId, rel) },
-                    base = null
-                )
-                doc.finishPage(p)
+            try {
+                pages.forEachIndexed { i, page ->
+                    val content = contents[page.id] ?: PageContentDto.EMPTY
+                    val info = PdfDocument.PageInfo.Builder(
+                        page.width.toInt().coerceAtLeast(50),
+                        page.height.toInt().coerceAtLeast(50),
+                        i + 1
+                    ).create()
+                    val p = doc.startPage(info)
+                    // The platform PDF canvas is a software recorder: highlighters are
+                    // flattened as a flat translucent region (no page base to tint).
+                    PagePainter.drawPageContent(
+                        p.canvas, page, content,
+                        imageLoader = { rel -> noteStore.decodeImage(notebookId, rel) },
+                        base = null
+                    )
+                    doc.finishPage(p)
+                }
+                out.outputStream().use { os -> doc.writeTo(os) }
+            } finally {
+                doc.close()
             }
-            doc.writeTo(out.outputStream())
-            doc.close()
         }
         out
     }
@@ -132,7 +134,7 @@ class PdfOps @Inject constructor(
 
     // ---- annotated export ----
 
-    private fun exportAnnotatedPdf(
+    private suspend fun exportAnnotatedPdf(
         notebookId: String,
         pdfFile: File,
         pages: List<PageEntity>,
@@ -140,11 +142,15 @@ class PdfOps @Inject constructor(
         out: File
     ) {
         PDDocument.load(pdfFile).use { doc ->
-            val hasRotation = pages.any { pg ->
-                val idx = pg.pdfPageIndex
-                idx >= 0 && runCatching { doc.getPage(idx).rotation != 0 }.getOrDefault(true)
+            val validIdx = pages.map { it.pdfPageIndex }.filter { it >= 0 }
+            val hasRotation = validIdx.any { idx ->
+                runCatching { doc.getPage(idx).rotation != 0 }.getOrDefault(true)
             }
-            if (hasRotation) {
+            // Pages appended after the import (pdfPageIndex < 0) can't be stamped
+            // onto the original document — fall back to the raster path which
+            // renders them as fresh pages with the ink layer.
+            val hasAppended = pages.any { it.pdfPageIndex < 0 }
+            if (hasRotation || hasAppended) {
                 exportAnnotatedPdfRaster(notebookId, pdfFile, pages, contents, out)
                 return
             }
@@ -153,9 +159,15 @@ class PdfOps @Inject constructor(
                 if (idx < 0 || idx >= doc.numberOfPages) return@forEach
                 val content = contents[pg.id] ?: PageContentDto.EMPTY
                 if (content.isEmptyContent) return@forEach
-                val box = doc.getPage(idx).mediaBox
-                val wPt = box.width
-                val hPt = box.height
+                val page = doc.getPage(idx)
+                val media = page.mediaBox
+                val crop = page.cropBox
+                // The ink layer was captured against the crop box (what the user
+                // saw), so stamp inside it — not stretched over the media box.
+                val wPt = crop.width
+                val hPt = crop.height
+                val offX = crop.lowerLeftX - media.lowerLeftX
+                val offY = crop.lowerLeftY - media.lowerLeftY
 
                 val scale = 2f
                 val w = (wPt * scale).toInt().coerceAtLeast(1)
@@ -172,15 +184,15 @@ class PdfOps @Inject constructor(
                     doc, doc.getPage(idx),
                     PDPageContentStream.AppendMode.APPEND, true, true
                 ).use { cs ->
-                    cs.drawImage(img, 0f, 0f, wPt, hPt)
+                    cs.drawImage(img, offX, offY, wPt, hPt)
                 }
                 bmp.recycle()
             }
-            doc.save(out.outputStream())
+            out.outputStream().use { os -> doc.save(os) }
         }
     }
 
-    private fun exportAnnotatedPdfRaster(
+    private suspend fun exportAnnotatedPdfRaster(
         notebookId: String,
         pdfFile: File,
         pages: List<PageEntity>,
@@ -188,29 +200,33 @@ class PdfOps @Inject constructor(
         out: File
     ) {
         val doc = PdfDocument()
-        pages.forEachIndexed { i, pg ->
-            val idx = pg.pdfPageIndex
-            if (idx < 0) return@forEachIndexed
-            val scale = 2f
-            val widthPt = pg.width.toInt().coerceAtLeast(50)
-            val heightPt = pg.height.toInt().coerceAtLeast(50)
-            val info = PdfDocument.PageInfo.Builder(widthPt, heightPt, i + 1).create()
-            val p = doc.startPage(info)
-            val targetW = (widthPt * scale).toInt()
-            val bmp = runBlocking { renderManager.renderPage(pdfFile, idx, targetW) }
-            if (bmp != null) {
-                val paint = Paint().apply { isFilterBitmap = true }
-                p.canvas.drawBitmap(bmp, null, RectF(0f, 0f, widthPt.toFloat(), heightPt.toFloat()), paint)
+        try {
+            pages.forEachIndexed { i, pg ->
+                val idx = pg.pdfPageIndex
+                val scale = 2f
+                val widthPt = pg.width.toInt().coerceAtLeast(50)
+                val heightPt = pg.height.toInt().coerceAtLeast(50)
+                val info = PdfDocument.PageInfo.Builder(widthPt, heightPt, i + 1).create()
+                val p = doc.startPage(info)
+                if (idx >= 0) {
+                    val targetW = (widthPt * scale).toInt()
+                    val bmp = renderManager.renderPage(pdfFile, idx, targetW)
+                    if (bmp != null) {
+                        val paint = Paint().apply { isFilterBitmap = true }
+                        p.canvas.drawBitmap(bmp, null, RectF(0f, 0f, widthPt.toFloat(), heightPt.toFloat()), paint)
+                    }
+                }
+                PagePainter.drawInkOnly(
+                    p.canvas,
+                    contents[pg.id] ?: PageContentDto.EMPTY,
+                    imageLoader = { rel -> noteStore.decodeImage(notebookId, rel) },
+                    base = null
+                )
+                doc.finishPage(p)
             }
-            PagePainter.drawInkOnly(
-                p.canvas,
-                contents[pg.id] ?: PageContentDto.EMPTY,
-                imageLoader = { rel -> noteStore.decodeImage(notebookId, rel) },
-                base = null
-            )
-            doc.finishPage(p)
+            out.outputStream().use { os -> doc.writeTo(os) }
+        } finally {
+            doc.close()
         }
-        doc.writeTo(out.outputStream())
-        doc.close()
     }
 }

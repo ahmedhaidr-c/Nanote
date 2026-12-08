@@ -169,6 +169,7 @@ fun EditorScreen(
     }
 
     val failedMsg = stringResource(R.string.failed)
+    val savedMsg = stringResource(R.string.saved)
 
     val callbacks = remember(vm) {
         NoteCanvasCallbacks(
@@ -281,7 +282,7 @@ fun EditorScreen(
             vm.savePdfTo(it, exportsDir()) { ok ->
                 Toast.makeText(
                     context,
-                    if (ok) "Saved" else failedMsg,
+                    if (ok) savedMsg else failedMsg,
                     Toast.LENGTH_SHORT
                 ).show()
             }
@@ -643,6 +644,7 @@ fun EditorScreen(
                         onCollapseChange = { dockCollapsed = it },
                         onSelectTool = vm::setTool,
                         onConfigChange = vm::setToolConfig,
+                        onEraserSizeChange = vm::setEraserSize,
                         onShapeConfigChange = vm::setShapeConfig,
                         onSaveShapePreset = vm::saveShapePreset,
                         onApplyShapePreset = vm::applyShapePreset,

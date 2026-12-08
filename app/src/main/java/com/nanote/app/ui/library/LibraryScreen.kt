@@ -375,9 +375,9 @@ fun LibraryScreen(
                         exportingCount = targets.size
                         targets.forEach { nb ->
                             vm.exportPdf(nb, exportsDir()) { file ->
+                                file?.let { exportedFiles.add(it) }
                                 exportingCount -= 1
                                 if (exportingCount == 0) ShareUtils.shareFiles(context, exportedFiles, "application/pdf")
-                                file?.let { exportedFiles.add(it) }
                             }
                         }
                     }

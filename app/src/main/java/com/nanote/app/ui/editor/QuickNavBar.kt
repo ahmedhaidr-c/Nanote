@@ -8,10 +8,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.LastPage
+import androidx.compose.material.icons.automirrored.rounded.NavigateBefore
+import androidx.compose.material.icons.automirrored.rounded.NavigateNext
 import androidx.compose.material.icons.rounded.FirstPage
-import androidx.compose.material.icons.rounded.KeyboardArrowLeft
-import androidx.compose.material.icons.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.rounded.LastPage
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -73,10 +73,12 @@ fun QuickNavBar(
                 modifier = Modifier.height(46.dp)
             ) {
                 IconButton(onClick = { onJump(0) }, modifier = Modifier.size(38.dp)) {
+                    // FirstPage has no AutoMirrored variant in the icon library;
+                    // the turn arrows (the ones actually mirroring matters for) are.
                     Icon(Icons.Rounded.FirstPage, contentDescription = stringResource(R.string.first_page))
                 }
                 IconButton(onClick = { onTurn(-1) }, modifier = Modifier.size(38.dp)) {
-                    Icon(Icons.Rounded.KeyboardArrowLeft, contentDescription = stringResource(R.string.previous_page))
+                    Icon(Icons.AutoMirrored.Rounded.NavigateBefore, contentDescription = stringResource(R.string.previous_page))
                 }
                 Surface(
                     shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
@@ -84,17 +86,17 @@ fun QuickNavBar(
                     onClick = { jumpDialog = true }
                 ) {
                     Text(
-                        text = stringResource(R.string.page_of_total, currentPage + 1) + " / $pageCount",
+                        text = "${currentPage + 1} " + stringResource(R.string.page_of_total, pageCount),
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                     )
                 }
                 IconButton(onClick = { onTurn(1) }, modifier = Modifier.size(38.dp)) {
-                    Icon(Icons.Rounded.KeyboardArrowRight, contentDescription = stringResource(R.string.next_page))
+                    Icon(Icons.AutoMirrored.Rounded.NavigateNext, contentDescription = stringResource(R.string.next_page))
                 }
                 IconButton(onClick = { onJump(pageCount - 1) }, modifier = Modifier.size(38.dp)) {
-                    Icon(Icons.Rounded.LastPage, contentDescription = stringResource(R.string.last_page))
+                    Icon(Icons.AutoMirrored.Rounded.LastPage, contentDescription = stringResource(R.string.last_page))
                 }
                 Slider(
                     value = scrub,

@@ -58,15 +58,31 @@ class NoteStore @Inject constructor(
             }
         }
 
-    suspend fun saveAll(notebookId: String, contents: Map<String, com.nanote.app.domain.PageContentDto>) =
+    /**
+     * Writes every changed page atomically (temp file + rename) and returns
+     * the ids that FAILED to save (disk full / IO error). Callers should keep
+     * failed ids marked dirty so the next autosave tick retries them.
+     */
+    suspend fun saveAll(notebookId: String, contents: Map<String, com.nanote.app.domain.PageContentDto>): Set<String> =
         withContext(Dispatchers.IO) {
+            val failed = HashSet<String>()
             ioMutex.withLock {
                 contents.forEach { (pid, c) ->
                     val f = pageFile(notebookId, pid)
-                    f.parentFile?.mkdirs()
-                    f.writeText(json.encodeToString(com.nanote.app.domain.PageContentDto.serializer(), c))
+                    runCatching {
+                        f.parentFile?.mkdirs()
+                        // Atomic write: never leave a truncated file behind when
+                        // the process dies mid-write (autosave runs every ~700ms).
+                        val tmp = File(f.parentFile, f.name + ".tmp")
+                        tmp.writeText(json.encodeToString(com.nanote.app.domain.PageContentDto.serializer(), c))
+                        if (!tmp.renameTo(f)) {
+                            f.delete()
+                            if (!tmp.renameTo(f)) throw java.io.IOException("rename failed for $pid")
+                        }
+                    }.onFailure { failed.add(pid) }
                 }
             }
+            failed
         }
 
     private fun readPageLocked(notebookId: String, pageId: String): com.nanote.app.domain.PageContentDto {
@@ -74,7 +90,13 @@ class NoteStore @Inject constructor(
         if (!f.exists()) return com.nanote.app.domain.PageContentDto.EMPTY
         return runCatching {
             json.decodeFromString(com.nanote.app.domain.PageContentDto.serializer(), f.readText())
-        }.getOrDefault(com.nanote.app.domain.PageContentDto.EMPTY)
+        }.getOrElse {
+            // Keep the damaged file for recovery instead of silently mapping it
+            // to an empty page (the next save would overwrite the ink forever).
+            val backup = File(f.parentFile, f.name + ".corrupt")
+            runCatching { if (!backup.exists()) f.renameTo(backup) }
+            com.nanote.app.domain.PageContentDto.EMPTY
+        }
     }
 
     suspend fun deleteNotebook(notebookId: String) = withContext(Dispatchers.IO) {
@@ -162,7 +184,10 @@ class NoteStore @Inject constructor(
                 } ?: return@withContext null
                 val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeFile(out.absolutePath, opts)
-                if (opts.outWidth <= 0 || opts.outHeight <= 0) return@withContext null
+                if (opts.outWidth <= 0 || opts.outHeight <= 0) {
+                    out.delete() // not a decodable image — don't leak the copy
+                    return@withContext null
+                }
                 "images/$name" to intArrayOf(opts.outWidth, opts.outHeight)
             }.getOrNull()
         }

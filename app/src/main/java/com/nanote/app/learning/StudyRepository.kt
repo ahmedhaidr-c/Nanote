@@ -7,6 +7,7 @@ import com.nanote.app.data.db.StudyCardEntity
 import com.nanote.app.data.db.StudyCardDao
 import com.nanote.app.data.db.StudyDeckDao
 import com.nanote.app.data.db.StudyDeckEntity
+import androidx.room.withTransaction
 import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
@@ -24,7 +25,8 @@ import javax.inject.Singleton
 class StudyRepository @Inject constructor(
     private val deckDao: StudyDeckDao,
     private val cardDao: StudyCardDao,
-    private val attemptDao: com.nanote.app.data.db.StudyAttemptDao
+    private val attemptDao: com.nanote.app.data.db.StudyAttemptDao,
+    private val db: com.nanote.app.data.db.AppDatabase
 ) {
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -49,7 +51,7 @@ class StudyRepository @Inject constructor(
         language: String,
         questions: List<GeneratedQuestion>,
         cards: List<GeneratedCard>
-    ): Long {
+    ): Long = db.withTransaction {
         val deckId = deckDao.insert(
             StudyDeckEntity(
                 title = title.ifBlank { sourceName.ifBlank { "Study deck" } },
@@ -108,7 +110,7 @@ class StudyRepository @Inject constructor(
             )
         }
         cardDao.insertAll(entities)
-        return deckId
+        deckId
     }
 
     private fun answerTextOf(q: GeneratedQuestion): String =
