@@ -44,7 +44,7 @@ const INSTALL_STEPS = [
   },
   {
     icon: ShieldAlert,
-    title: "Installs over v1.2.0 / v1.3.0",
+    title: "Installs over v1.2.0+",
     description:
       "Same signing key — install right on top and keep your notes. Only v1.1.0 (different key) must be removed first.",
   },
@@ -252,3 +252,4 @@ export function DownloadSection() {
     </section>
   );
 }
+
