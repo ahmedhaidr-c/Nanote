@@ -16,6 +16,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
@@ -26,6 +27,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -51,9 +53,11 @@ import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 
 /**
- * MCQ Practice Mode — one question at a time, instant feedback or exam
- * mode, optional timer, explanation + source for every answer, final score,
- * wrong-answer review and retake.
+ * MCQ Practice Mode — one question at a time. The correct answer is never
+ * shown before the user picks an option; the pick is judged instantly
+ * (instant mode), and a wrong pick reveals the correct answer, the original
+ * source sentence (small print) and where it came from (file · page).
+ * Every question can be edited in place (v2.3.0).
  */
 @Composable
 fun PracticeScreen(
@@ -121,7 +125,7 @@ private fun PracticeIntro(vm: PracticeViewModel, state: com.nanote.app.learning.
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            androidx.compose.material3.Switch(
+            Switch(
                 checked = state.timerOn,
                 onCheckedChange = { vm.setTimer(it) }
             )
@@ -144,6 +148,7 @@ private fun PracticeIntro(vm: PracticeViewModel, state: com.nanote.app.learning.
 @Composable
 private fun PracticeQuestion(vm: PracticeViewModel, state: com.nanote.app.learning.PracticeUiState) {
     val card = state.current ?: return
+    var editing by remember(card.id) { mutableStateOf<StudyCardEntity?>(null) }
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -154,12 +159,17 @@ private fun PracticeQuestion(vm: PracticeViewModel, state: com.nanote.app.learni
                 stringResource(R.string.study_question_of, state.index + 1, state.total),
                 style = MaterialTheme.typography.labelLarge
             )
-            if (state.timerOn) {
-                Text(
-                    formatTime(state.elapsedMs),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary
-                )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (state.timerOn) {
+                    Text(
+                        formatTime(state.elapsedMs),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                IconButton(onClick = { editing = card }) {
+                    Icon(Icons.Rounded.Edit, stringResource(R.string.study_edit))
+                }
             }
         }
         LinearProgressIndicator(
@@ -173,7 +183,7 @@ private fun PracticeQuestion(vm: PracticeViewModel, state: com.nanote.app.learni
                 .verticalScroll(rememberScrollState())
         ) {
             when (card.kind) {
-                "MATCHING" -> MatchingCard(vm, card)
+                "MATCHING" -> MatchingCard(vm, state, card)
                 "SHORT_ANSWER" -> ShortAnswerCard(vm, state, card)
                 else -> McqCard(vm, state, card)
             }
@@ -189,11 +199,19 @@ private fun PracticeQuestion(vm: PracticeViewModel, state: com.nanote.app.learni
             )
         }
     }
+    editing?.let { target ->
+        EditSavedCardDialog(
+            card = target,
+            options = decodeOptionsStatic(target),
+            onSave = { edited -> vm.updateCard(edited); editing = null },
+            onDismiss = { editing = null }
+        )
+    }
 }
 
 @Composable
 private fun McqCard(vm: PracticeViewModel, state: com.nanote.app.learning.PracticeUiState, card: StudyCardEntity) {
-    val options = remember(card.id) { decodeOptionsStatic(card) }
+    val options = remember(card) { decodeOptionsStatic(card) }
     QuestionPreviewCard(
         stem = card.front,
         options = options,
@@ -203,8 +221,37 @@ private fun McqCard(vm: PracticeViewModel, state: com.nanote.app.learning.Practi
         explanation = card.explanation,
         onOption = { vm.selectOption(it) },
         header = {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 StudyBadge(kindLabel(kindOf(card)))
+                if (card.edited) StudyBadge(stringResource(R.string.study_edited_badge))
+            }
+        },
+        footer = {
+            if (state.revealed && state.selectedIndex >= 0 && card.correctIndex in options.indices) {
+                val correct = state.selectedIndex == card.correctIndex
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        stringResource(
+                            if (correct) R.string.study_verdict_correct else R.string.study_verdict_wrong
+                        ),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = if (correct) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.error
+                    )
+                    if (!correct) {
+                        Text(
+                            stringResource(R.string.study_correct_answer) + ": " + options[card.correctIndex],
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    SourceBadge(card.sourceFile, card.sourcePage)
+                }
             }
         }
     )
@@ -233,6 +280,7 @@ private fun ShortAnswerCard(vm: PracticeViewModel, state: com.nanote.app.learnin
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                    SourceBadge(card.sourceFile, card.sourcePage)
                 }
             }
         }
@@ -250,7 +298,7 @@ private fun ShortAnswerCard(vm: PracticeViewModel, state: com.nanote.app.learnin
 }
 
 @Composable
-private fun MatchingCard(vm: PracticeViewModel, card: StudyCardEntity) {
+private fun MatchingCard(vm: PracticeViewModel, state: com.nanote.app.learning.PracticeUiState, card: StudyCardEntity) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Surface(
             color = MaterialTheme.colorScheme.surface,
@@ -259,7 +307,7 @@ private fun MatchingCard(vm: PracticeViewModel, card: StudyCardEntity) {
         ) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(card.front, style = MaterialTheme.typography.titleMedium)
-                val pairs = remember(card.id) { decodePairsStatic(card) }
+                val pairs = remember(card) { decodePairsStatic(card) }
                 pairs.forEach { (l, r) ->
                     Row(
                         Modifier.fillMaxWidth().padding(vertical = 4.dp),
@@ -269,19 +317,32 @@ private fun MatchingCard(vm: PracticeViewModel, card: StudyCardEntity) {
                         Text("→ $r", style = MaterialTheme.typography.bodyMedium)
                     }
                 }
-                Text(
-                    stringResource(R.string.study_match_hint),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                if (state.revealed) {
+                    if (card.explanation.isNotBlank()) {
+                        Text(
+                            card.explanation,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    SourceBadge(card.sourceFile, card.sourcePage)
+                } else {
+                    Text(
+                        stringResource(R.string.study_match_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { vm.selfGrade(false) }, modifier = Modifier.weight(1f)) {
-                Text(stringResource(R.string.study_didnt_know))
-            }
-            Button(onClick = { vm.selfGrade(true) }, modifier = Modifier.weight(1f)) {
-                Text(stringResource(R.string.study_knew_it))
+        if (!state.revealed) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { vm.selfGrade(false) }, modifier = Modifier.weight(1f)) {
+                    Text(stringResource(R.string.study_didnt_know))
+                }
+                Button(onClick = { vm.selfGrade(true) }, modifier = Modifier.weight(1f)) {
+                    Text(stringResource(R.string.study_knew_it))
+                }
             }
         }
     }
@@ -342,6 +403,14 @@ private fun PracticeResults(vm: PracticeViewModel, state: com.nanote.app.learnin
                                     style = MaterialTheme.typography.bodySmall
                                 )
                             }
+                            if (a.card.explanation.isNotBlank()) {
+                                Text(
+                                    a.card.explanation,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            SourceBadge(a.card.sourceFile, a.card.sourcePage)
                         }
                     }
                 }

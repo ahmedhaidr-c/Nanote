@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- v2.3.0: ملاحظات التدريب + محرك التعلم الهجين -->
+    <string name="study_verdict_correct">صحيح</string>
+    <string name="study_verdict_wrong">خطأ</string>
+    <string name="study_edited_badge">معدّل</string>
+    <string name="study_enhanced_online">التحقق المعزز عبر الإنترنت</string>
+    <string name="study_enhanced_hint">استعلامات على مستوى المصطلح فقط (PubMed وMeSH وWikidata) — مستندك لا يغادر جهازك أبداً، وعند انقطاع الإنترنت يعود المحرك للوضع المحلي تلقائياً.</string>
+    <string name="study_offline_fallback">لا يوجد اتصال — تم التوليد بالمحرك المحلي بالكامل، ويمكنك الحفظ والدراسة كالمعتاد.</string>
+    <string name="study_v_verified">موثّق</string>
+    <string name="study_v_partial">موثّق جزئياً</string>
+    <string name="study_v_contradicted">متعارض</string>
+    <string name="study_v_review">بحاجة لمراجعة</string>
+    <string name="study_v_unverified">غير موثّق</string>
+</resources>

@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -34,6 +35,9 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -45,12 +49,14 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nanote.app.R
+import com.nanote.app.data.db.StudyCardEntity
 import com.nanote.app.learning.FlashcardReviewViewModel
 import com.nanote.app.learning.LearningScheduler
 
 /**
  * Flashcard review — tap to flip, then Again / Hard / Good / Easy with the
- * SM-2 next-interval preview on each button. Fully offline spaced repetition.
+ * SM-2 next-interval preview on each button. The back shows where the fact
+ * came from (file · page) and every card can be edited in place (v2.3.0).
  */
 @Composable
 fun FlashcardReviewScreen(
@@ -111,6 +117,7 @@ private fun ReviewIntro(vm: FlashcardReviewViewModel, state: com.nanote.app.lear
 @Composable
 private fun ReviewSession(vm: FlashcardReviewViewModel, state: com.nanote.app.learning.FlashcardUiState) {
     val card = state.current ?: return
+    var editing by remember(card.id) { mutableStateOf<StudyCardEntity?>(null) }
     val rotation by animateFloatAsState(
         targetValue = if (state.showingBack) 180f else 0f,
         animationSpec = tween(350),
@@ -168,7 +175,24 @@ private fun ReviewSession(vm: FlashcardReviewViewModel, state: com.nanote.app.le
                                 color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f)
                             )
                         }
+                        if (state.showingBack) {
+                            Spacer(Modifier.height(8.dp))
+                            SourceBadge(card.sourceFile, card.sourcePage)
+                        }
                     }
+                }
+            }
+            // Edit the card without leaving the review (v2.3.0).
+            if (state.showingBack) {
+                IconButton(
+                    onClick = { editing = card },
+                    modifier = Modifier.align(Alignment.TopEnd)
+                ) {
+                    Icon(
+                        Icons.Rounded.Edit,
+                        stringResource(R.string.study_edit),
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
                 }
             }
         }
@@ -207,6 +231,14 @@ private fun ReviewSession(vm: FlashcardReviewViewModel, state: com.nanote.app.le
                 Text(stringResource(R.string.study_show_answer))
             }
         }
+    }
+    editing?.let { target ->
+        EditSavedCardDialog(
+            card = target,
+            options = emptyList(),
+            onSave = { edited -> vm.updateCard(edited); editing = null },
+            onDismiss = { editing = null }
+        )
     }
 }
 

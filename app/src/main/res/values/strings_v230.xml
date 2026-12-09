@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- v2.3.0: practice feedback + hybrid learning engine -->
+    <string name="study_verdict_correct">Correct</string>
+    <string name="study_verdict_wrong">Wrong</string>
+    <string name="study_edited_badge">Edited</string>
+    <string name="study_enhanced_online">Enhanced online verification</string>
+    <string name="study_enhanced_hint">Term-level lookups only (PubMed, MeSH, Wikidata) — your document never leaves the device. Falls back offline automatically.</string>
+    <string name="study_offline_fallback">No connection — generated with the fully offline engine. You can still save and study.</string>
+    <string name="study_v_verified">Verified</string>
+    <string name="study_v_partial">Partially verified</string>
+    <string name="study_v_contradicted">Contradicted</string>
+    <string name="study_v_review">Needs review</string>
+    <string name="study_v_unverified">Not verified</string>
+</resources>
