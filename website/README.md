@@ -35,19 +35,18 @@ bun run dev   # http://localhost:3000
 
 ## Serving the APK
 
-The download button serves the APK from `public/downloads/` whenever that file
-exists — and transparently falls back to the identical APK on the
-[GitHub Releases](https://github.com/ahmedhaidr-c/Nanote/releases) page when it
-does not (a HEAD request decides at runtime). Either way, the button never
-dead-ends.
+The APK is **not tracked in git** (54 MB binaries belong on Releases, not in
+source control). The download button serves the file from
+`public/downloads/` when it exists — and transparently falls back to the
+identical APK on the [GitHub Releases](https://github.com/ahmedhaidr-c/Nanote/releases)
+page when it does not (a HEAD request decides at runtime).
 
-The 54 MB binary is not part of the GitHub-hosted copy of this website, so a
-fresh clone serves the release asset via the automatic fallback. To serve the
-APK directly from your own deployment, fetch it once from Releases:
+To serve the APK from your own deployment:
 
 ```bash
-curl -L -o public/downloads/Nanote-v2.2.1.apk \
-  https://github.com/ahmedhaidr-c/Nanote/releases/latest/download/Nanote-v2.2.1.apk
+# download the current release once…
+curl -L -o public/downloads/Nanote-v2.3.0.apk \
+  https://github.com/ahmedhaidr-c/Nanote/releases/latest/download/Nanote-v2.3.0.apk
 ```
 
 The version shown on the page is referenced from a single place:
