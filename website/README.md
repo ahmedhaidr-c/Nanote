@@ -45,8 +45,8 @@ To serve the APK from your own deployment:
 
 ```bash
 # download the current release once…
-curl -L -o public/downloads/Nanote-v2.3.0.apk \
-  https://github.com/ahmedhaidr-c/Nanote/releases/latest/download/Nanote-v2.3.0.apk
+curl -L -o public/downloads/Nanote-v2.3.1.apk \
+  https://github.com/ahmedhaidr-c/Nanote/releases/latest/download/Nanote-v2.3.1.apk
 ```
 
 The version shown on the page is referenced from a single place:
