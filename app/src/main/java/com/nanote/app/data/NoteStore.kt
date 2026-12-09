@@ -35,8 +35,11 @@ class NoteStore @Inject constructor(
         const val IMPORT_MAX_BYTES = 1_800_000L
         /** JPEG quality used when re-encoding imported photos. */
         const val IMPORT_JPEG_QUALITY = 85
-        /** Images pre-decoded into the LRU when a notebook opens. */
-        const val IMAGE_WARM_LIMIT = 16
+        /** Images pre-decoded into the LRU when the EDITOR opens a notebook. */
+        const val IMAGE_WARM_LIMIT = 12
+        /** Display decode never exceeds this on the longest side (a 1600 px
+         *  bitmap is 38% smaller than 2048 and still razor-sharp on tablets). */
+        const val DISPLAY_MAX_DIM = 1600
     }
 
     // Defaults are not written to keep page files compact; the decoder fills
@@ -65,17 +68,54 @@ class NoteStore @Inject constructor(
             val map = ioMutex.withLock {
                 pageIds.associateWith { pid -> readPageLocked(notebookId, pid) }
             }
-            // Warm the image cache off the main thread: the canvas records page
-            // pictures on the UI thread and would otherwise decode every image
-            // synchronously on the first frame (jank + OOM on image-heavy notes).
+            // NOTE (v2.3.1): this used to warm-decode up to 16 images here. But
+            // loadAll was ALSO called by the LIBRARY thumbnail for every
+            // notebook card — the warm-up made an idle library screen decode
+            // dozens of ~12 MB bitmaps in a burst (GC storm → OOM kill "after
+            // a while"). The thumbnail path now reads ONE page via loadPage()
+            // and never warms; the remaining loadAll callers are one-shot user
+            // actions (open editor / export PDF / learning extraction), so
+            // warming here is bounded (IMAGE_WARM_LIMIT), off the main thread,
+            // and uses the SAME default budget every display path requests —
+            // the first canvas frames find cached bitmaps instead of decoding
+            // synchronously on the UI thread.
             runCatching {
-                map.values.asSequence()
+                val images = map.values.asSequence()
                     .flatMap { c -> c.images.asSequence() }
                     .take(IMAGE_WARM_LIMIT)
-                    .forEach { img -> decodeImage(notebookId, img.path) }
+                    .toList()
+                if (images.isNotEmpty()) warmImages(notebookId, images)
             }
             map
         }
+
+    /** Loads a single page (thumbnail path — no reason to read a whole notebook). */
+    suspend fun loadPage(notebookId: String, pageId: String): com.nanote.app.domain.PageContentDto =
+        withContext(Dispatchers.IO) {
+            ioMutex.withLock { readPageLocked(notebookId, pageId) }
+        }
+
+    /**
+     * Pre-decodes a page's images into the LRU with the SAME default budget
+     * every display path (canvas, thumbnail, PDF overlay) requests later, so
+     * the first frame finds the bitmaps in the cache instead of decoding
+     * synchronously on the UI thread.
+     *
+     * IMPORTANT: the decode budget is part of the cache key. All display
+     * callers use the default [DISPLAY_MAX_DIM], so warming must too — a
+     * differently-budgeted decode would insert an entry the canvas never hits.
+     */
+    suspend fun warmImages(
+        notebookId: String,
+        images: List<com.nanote.app.domain.ImageDto>,
+        limit: Int = IMAGE_WARM_LIMIT
+    ) = withContext(Dispatchers.IO) {
+        runCatching {
+            images.asSequence().take(limit.coerceAtLeast(0)).forEach { img ->
+                decodeImage(notebookId, img.path)
+            }
+        }
+    }
 
     /**
      * Writes every changed page atomically (temp file + rename) and returns
@@ -165,8 +205,11 @@ class NoteStore @Inject constructor(
      * longer allocate hundreds of megabytes (the original file is kept
      * intact — this only bounds the memory used while drawing).
      */
-    fun decodeImage(notebookId: String, relativePath: String, maxDim: Int = 2048): Bitmap? {
-        val key = "$notebookId/$relativePath"
+    fun decodeImage(notebookId: String, relativePath: String, maxDim: Int = DISPLAY_MAX_DIM): Bitmap? {
+        // The budget is part of the key: a 1600 px decode and a 512 px decode
+        // of the same file are different entries (mixing them silently served
+        // oversized bitmaps to small placements).
+        val key = "$notebookId/$relativePath@$maxDim"
         imageCache.get(key)?.let { return it }
         val f = imageFile(notebookId, relativePath)
         if (!f.exists()) return null
@@ -179,6 +222,9 @@ class NoteStore @Inject constructor(
         imageCache.put(key, bmp)
         return bmp
     }
+
+    /** Frees every cached display bitmap (called on system memory pressure). */
+    fun trim() = imageCache.evictAll()
 
     /** Downsampled decode for editors (crop dialog), never cached. */
     fun decodeImageSampled(notebookId: String, relativePath: String, maxDim: Int): Bitmap? {

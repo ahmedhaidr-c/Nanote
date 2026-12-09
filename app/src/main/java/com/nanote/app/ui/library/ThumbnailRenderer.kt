@@ -36,6 +36,9 @@ class ThumbnailRenderer @Inject constructor(
 
     fun cached(nb: NotebookEntity): Bitmap? = cache.get(key(nb))
 
+    /** Frees every cached thumbnail (called on system memory pressure). */
+    fun trim() = cache.evictAll()
+
     suspend fun thumbnail(nb: NotebookEntity, targetWidthPx: Int = 480): Bitmap? {
         cache.get(key(nb))?.let { return it }
         return withContext(Dispatchers.IO) {
@@ -51,7 +54,7 @@ class ThumbnailRenderer @Inject constructor(
                     val page = first?.takeIf { it.pdfPageIndex == 0 }
                         ?: pages.firstOrNull { it.pdfPageIndex == 0 }
                     if (page != null) {
-                        val content = contentOf(nb.id, pages, page.id)
+                        val content = contentOf(nb.id, page.id)
                         if (!content.isEmptyContent) {
                             val stamped = rendered.copy(rendered.config ?: Bitmap.Config.ARGB_8888, false)
                             val scale = stamped.width / page.width.coerceAtLeast(1f)
@@ -65,7 +68,7 @@ class ThumbnailRenderer @Inject constructor(
                     } else rendered
                 } else {
                     val page = first ?: return@runCatching null
-                    val content = contentOf(nb.id, pages, page.id)
+                    val content = contentOf(nb.id, page.id)
                     val scale = targetWidthPx / page.width.coerceAtLeast(1f)
                     val w = targetWidthPx
                     val h = (page.height * scale).toInt().coerceAtLeast(1)
@@ -83,8 +86,6 @@ class ThumbnailRenderer @Inject constructor(
 
     private suspend fun contentOf(
         notebookId: String,
-        pages: List<com.nanote.app.data.db.PageEntity>,
         pageId: String
-    ): PageContentDto =
-        noteStore.loadAll(notebookId, pages.map { it.id })[pageId] ?: PageContentDto.EMPTY
+    ): PageContentDto = noteStore.loadPage(notebookId, pageId)
 }
