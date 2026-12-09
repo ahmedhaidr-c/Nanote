@@ -134,6 +134,39 @@ fun SourceBadge(fileName: String, page: Int) {
     )
 }
 
+/** v2.3.0: scientific verification badge (Enhanced Online mode results). */
+@Composable
+fun VerificationBadge(v: com.nanote.app.learning.VerificationResult) {
+    val (label, container, content) = when (v.status) {
+        com.nanote.app.learning.VerificationStatus.VERIFIED -> Triple(
+            stringResource(R.string.study_v_verified),
+            MaterialTheme.colorScheme.primaryContainer,
+            MaterialTheme.colorScheme.onPrimaryContainer
+        )
+        com.nanote.app.learning.VerificationStatus.PARTIALLY_VERIFIED -> Triple(
+            stringResource(R.string.study_v_partial),
+            MaterialTheme.colorScheme.secondaryContainer,
+            MaterialTheme.colorScheme.onSecondaryContainer
+        )
+        com.nanote.app.learning.VerificationStatus.CONTRADICTED -> Triple(
+            stringResource(R.string.study_v_contradicted),
+            MaterialTheme.colorScheme.errorContainer,
+            MaterialTheme.colorScheme.onErrorContainer
+        )
+        com.nanote.app.learning.VerificationStatus.NEEDS_REVIEW -> Triple(
+            stringResource(R.string.study_v_review),
+            MaterialTheme.colorScheme.tertiaryContainer,
+            MaterialTheme.colorScheme.onTertiaryContainer
+        )
+        else -> Triple(
+            stringResource(R.string.study_v_unverified),
+            MaterialTheme.colorScheme.surfaceVariant,
+            MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+    StudyBadge(label, container = container, content = content)
+}
+
 fun formatTime(ms: Long): String {
     val totalSec = ms / 1000
     val m = totalSec / 60
@@ -259,7 +292,7 @@ fun EditGeneratedQuestionDialog(
             }) { Text(stringResource(R.string.study_save)) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.study_cancel)) }
         }
     )
 }
@@ -295,7 +328,7 @@ fun EditGeneratedCardDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.study_cancel)) }
         }
     )
 }
@@ -359,7 +392,7 @@ fun EditSavedCardDialog(
             }) { Text(stringResource(R.string.study_save)) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.study_cancel)) }
         }
     )
 }
