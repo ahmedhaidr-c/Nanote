@@ -39,8 +39,18 @@ class LibraryRepository @Inject constructor(
     fun observeNotebook(id: String): Flow<NotebookEntity?> = notebookDao.observe(id)
     fun searchNotebooks(q: String): Flow<List<NotebookEntity>> = notebookDao.search(q)
 
-    suspend fun pages(notebookId: String): List<PageEntity> = pageDao.pagesFor(notebookId)
-    suspend fun pageById(pageId: String): PageEntity? = pageDao.byId(pageId)
+    /**
+     * Never throws: a Room/SQLite failure (corrupt DB, disk error) returns an
+     * empty list instead of killing the process — this is called unguarded on
+     * the editor open path (EditorViewModel.loadAll) and an escaping
+     * SQLiteException there killed the whole app the moment a notebook was
+     * opened. An empty page list degrades to a blank notebook, which the
+     * CrashReporter breadcrumbs make diagnosable.
+     */
+    suspend fun pages(notebookId: String): List<PageEntity> =
+        runCatching { pageDao.pagesFor(notebookId) }.getOrDefault(emptyList())
+    suspend fun pageById(pageId: String): PageEntity? =
+        runCatching { pageDao.byId(pageId) }.getOrNull()
 
     // ---- folders ----
 

@@ -16,6 +16,7 @@ class NanoteApp : Application() {
     @Inject lateinit var noteStore: com.nanote.app.data.NoteStore
     @Inject lateinit var pdfRender: com.nanote.app.pdf.PdfRenderManager
     @Inject lateinit var thumbs: com.nanote.app.ui.library.ThumbnailRenderer
+    @Inject lateinit var diagnostics: com.nanote.app.diagnostics.CrashReporter
 
     /**
      * Trim work runs on a background dispatcher: closing the PDF renderer
@@ -26,6 +27,15 @@ class NanoteApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // Install the crash/forensics engine FIRST: it captures uncaught
+        // exceptions and checks whether the previous process died inside the
+        // platform PDF renderer (a native SIGSEGV no try/catch can stop) —
+        // if so, the culprit file is quarantined to the safe fallback engine
+        // before anything renders it again.
+        val version = runCatching {
+            packageManager.getPackageInfo(packageName, 0).versionName
+        }.getOrNull() ?: "?"
+        diagnostics.install(version)
         PDFBoxResourceLoader.init(applicationContext)
     }
 
