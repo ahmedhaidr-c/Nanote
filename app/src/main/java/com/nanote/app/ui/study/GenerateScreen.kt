@@ -81,6 +81,8 @@ import com.nanote.app.ui.study.factTypeLabel
  * "Generate Study Materials" — pick a source (NaNote notebook, PDF, imported
  * file or pasted text), analyze it fully offline, review the extracted facts,
  * then generate editable MCQs / flashcards and save them as a deck.
+ * v2.3.0: optional Enhanced Online mode adds scientific verification with
+ * authoritative citations (term-level lookups only).
  */
 @Composable
 fun GenerateStudyMaterialsScreen(
@@ -614,6 +616,11 @@ private fun OptionsBlock(vm: GenerateViewModel, state: com.nanote.app.learning.G
             stringResource(R.string.study_include_review_hint),
             state.includeNeedsReview
         ) { vm.setNeedsReview(it) }
+        ToggleRow(
+            stringResource(R.string.study_enhanced_online),
+            stringResource(R.string.study_enhanced_hint),
+            state.enhancedOnline
+        ) { vm.setEnhancedOnline(it) }
         Button(
             onClick = { vm.generateQuestions() },
             enabled = state.kinds.isNotEmpty(),
@@ -658,6 +665,9 @@ private fun ResultsPhase(
                 Button(onClick = onSave) { Text(stringResource(R.string.study_save_deck)) }
             }
         }
+        if (state.onlineFallback) {
+            item { HintCard(stringResource(R.string.study_offline_fallback)) }
+        }
         if (state.questions.isEmpty() && state.cards.isEmpty()) {
             item {
                 HintCard(
@@ -682,6 +692,7 @@ private fun ResultsPhase(
                         StudyBadge(kindLabel(q.kind))
                         StudyBadge(difficultyLabel(q.difficulty))
                         QualityBadge(q.quality, q.needsReview)
+                        q.verification?.let { VerificationBadge(it) }
                     }
                     Text(q.stem, style = MaterialTheme.typography.titleMedium)
                     q.options.forEachIndexed { oi, opt ->
@@ -703,6 +714,13 @@ private fun ResultsPhase(
                         Text(
                             stringResource(R.string.study_explanation) + ": " + q.explanation,
                             style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    q.verification?.citations?.take(2)?.forEach { c ->
+                        Text(
+                            "• " + c.source + ": " + c.snippet.take(110),
+                            style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
@@ -742,6 +760,7 @@ private fun ResultsPhase(
                         StudyBadge(stringResource(R.string.study_flashcard))
                         StudyBadge(factTypeLabel(c.fact.type))
                         QualityBadge(c.quality, c.needsReview)
+                        c.verification?.let { VerificationBadge(it) }
                     }
                     Text(c.front, style = MaterialTheme.typography.titleSmall)
                     Text(c.back, style = MaterialTheme.typography.bodyMedium)
