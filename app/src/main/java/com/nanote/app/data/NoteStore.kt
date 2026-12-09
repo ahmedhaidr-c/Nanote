@@ -28,6 +28,17 @@ import javax.inject.Singleton
 class NoteStore @Inject constructor(
     @ApplicationContext private val context: Context
 ) {
+    companion object {
+        /** Longest side kept for imported images (larger photos are re-encoded). */
+        const val IMPORT_MAX_DIM = 2048
+        /** Imported files heavier than this are re-encoded even when small in pixels. */
+        const val IMPORT_MAX_BYTES = 1_800_000L
+        /** JPEG quality used when re-encoding imported photos. */
+        const val IMPORT_JPEG_QUALITY = 85
+        /** Images pre-decoded into the LRU when a notebook opens. */
+        const val IMAGE_WARM_LIMIT = 16
+    }
+
     // Defaults are not written to keep page files compact; the decoder fills
     // them back in (and ignores unknown keys from newer versions).
     val json = Json { ignoreUnknownKeys = true; encodeDefaults = false }
@@ -51,11 +62,19 @@ class NoteStore @Inject constructor(
 
     suspend fun loadAll(notebookId: String, pageIds: List<String>): Map<String, com.nanote.app.domain.PageContentDto> =
         withContext(Dispatchers.IO) {
-            ioMutex.withLock {
-                pageIds.associateWith { pid ->
-                    readPageLocked(notebookId, pid)
-                }
+            val map = ioMutex.withLock {
+                pageIds.associateWith { pid -> readPageLocked(notebookId, pid) }
             }
+            // Warm the image cache off the main thread: the canvas records page
+            // pictures on the UI thread and would otherwise decode every image
+            // synchronously on the first frame (jank + OOM on image-heavy notes).
+            runCatching {
+                map.values.asSequence()
+                    .flatMap { c -> c.images.asSequence() }
+                    .take(IMAGE_WARM_LIMIT)
+                    .forEach { img -> decodeImage(notebookId, img.path) }
+            }
+            map
         }
 
     /**
@@ -125,9 +144,26 @@ class NoteStore @Inject constructor(
         File(notebookDir(notebookId), relativePath)
 
     /**
-     * Decodes an image for display. Very large photos are downsampled to at most
-     * [maxDim] pixels on their longest side (the original file is kept intact,
-     * this only bounds the memory used while drawing).
+     * Largest power-of-two sample size that keeps the decoded longest side
+     * at or below [maxDim] (the previous "half is still big enough" loop
+     * decoded 4000 px photos at full size — 48 MB each — and OOM-crashed the
+     * editor both when the image was added and on every later open).
+     */
+    private fun sampleSizeFor(longest: Int, maxDim: Int): Int {
+        var sample = 1
+        var l = longest.coerceAtLeast(1)
+        while (l > maxDim) {
+            sample *= 2
+            l /= 2
+        }
+        return sample
+    }
+
+    /**
+     * Decodes an image for display. The decoded bitmap never exceeds [maxDim]
+     * pixels on its longest side, so a page full of camera photos can no
+     * longer allocate hundreds of megabytes (the original file is kept
+     * intact — this only bounds the memory used while drawing).
      */
     fun decodeImage(notebookId: String, relativePath: String, maxDim: Int = 2048): Bitmap? {
         val key = "$notebookId/$relativePath"
@@ -137,12 +173,7 @@ class NoteStore @Inject constructor(
         val bmp = runCatching {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(f.absolutePath, bounds)
-            var sample = 1
-            var longest = maxOf(bounds.outWidth, bounds.outHeight)
-            while (longest / 2 >= maxDim) {
-                sample *= 2
-                longest /= 2
-            }
+            val sample = sampleSizeFor(maxOf(bounds.outWidth, bounds.outHeight).coerceAtLeast(1), maxDim)
             BitmapFactory.decodeFile(f.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
         }.getOrNull() ?: return null
         imageCache.put(key, bmp)
@@ -156,17 +187,19 @@ class NoteStore @Inject constructor(
         return runCatching {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(f.absolutePath, bounds)
-            var sample = 1
-            var longest = maxOf(bounds.outWidth, bounds.outHeight)
-            while (longest / 2 >= maxDim) {
-                sample *= 2
-                longest /= 2
-            }
+            val sample = sampleSizeFor(maxOf(bounds.outWidth, bounds.outHeight).coerceAtLeast(1), maxDim)
             BitmapFactory.decodeFile(f.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
         }.getOrNull()
     }
 
-    /** Copies a picked image into the notebook and returns (relativePath, [w, h]). */
+    /**
+     * Copies a picked image into the notebook and returns (relativePath, [w, h])
+     * of the STORED image. Camera photos are routinely 12–50 MP; stored raw they
+     * decoded to 48–200 MB bitmaps and OOM-crashed the editor. Anything larger
+     * than [IMPORT_MAX_DIM] on its longest side (or heavier than
+     * [IMPORT_MAX_BYTES]) is re-encoded as a bounded JPEG; small images are
+     * kept byte-for-byte so PNG transparency survives.
+     */
     suspend fun importImage(notebookId: String, uri: Uri): Pair<String, IntArray>? =
         withContext(Dispatchers.IO) {
             runCatching {
@@ -188,7 +221,32 @@ class NoteStore @Inject constructor(
                     out.delete() // not a decodable image — don't leak the copy
                     return@withContext null
                 }
-                "images/$name" to intArrayOf(opts.outWidth, opts.outHeight)
+                var rel = "images/$name"
+                var dims = intArrayOf(opts.outWidth, opts.outHeight)
+                val longest = maxOf(opts.outWidth, opts.outHeight)
+                if (longest > IMPORT_MAX_DIM || out.length() > IMPORT_MAX_BYTES) {
+                    val sample = sampleSizeFor(longest, IMPORT_MAX_DIM)
+                    val bmp = BitmapFactory.decodeFile(
+                        out.absolutePath,
+                        BitmapFactory.Options().apply { inSampleSize = sample }
+                    )
+                    if (bmp != null) {
+                        val jpgName = "${UUID.randomUUID()}.jpg"
+                        val jpg = imageFile(notebookId, "images/$jpgName")
+                        runCatching {
+                            jpg.outputStream().use { fos ->
+                                bmp.compress(Bitmap.CompressFormat.JPEG, IMPORT_JPEG_QUALITY, fos)
+                            }
+                        }.onFailure { jpg.delete() }
+                        if (jpg.exists() && jpg.length() > 0) {
+                            out.delete()
+                            rel = "images/$jpgName"
+                            dims = intArrayOf(bmp.width, bmp.height)
+                        }
+                        bmp.recycle()
+                    }
+                }
+                rel to dims
             }.getOrNull()
         }
 

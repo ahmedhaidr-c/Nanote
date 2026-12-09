@@ -90,7 +90,9 @@ data class GeneratedQuestion(
     val difficulty: Difficulty,
     val quality: Int,                // 0..100
     val needsReview: Boolean,       // quality below auto-accept threshold
-    val pairs: List<Pair<String, String>> = emptyList()   // MATCHING: term → definition
+    val pairs: List<Pair<String, String>> = emptyList(),   // MATCHING: term → definition
+    /** v2.3.0: scientific verification result (null = not verified / offline mode). */
+    val verification: VerificationResult? = null
 )
 
 /** One generated flashcard, before the user accepts it into a deck. */
@@ -99,7 +101,29 @@ data class GeneratedCard(
     val back: String,
     val fact: Fact,
     val quality: Int,
-    val needsReview: Boolean
+    val needsReview: Boolean,
+    /** v2.3.0: scientific verification result (null = not verified / offline mode). */
+    val verification: VerificationResult? = null
+)
+
+// ---- v2.3.0: scientific verification (hybrid online/offline) ----
+
+/** Authoritative source that supports (or contradicts) a statement. */
+data class Citation(
+    val source: String,      // "PubMed" | "MeSH" | "Wikidata" | "Wikipedia"
+    val url: String,
+    val retrievedAt: Long,   // epoch millis
+    val snippet: String      // supporting text returned by the source
+)
+
+/** The five verification states of the Scientific Verification Engine. */
+enum class VerificationStatus { VERIFIED, PARTIALLY_VERIFIED, UNVERIFIED, CONTRADICTED, NEEDS_REVIEW }
+
+/** Result of verifying one statement against authoritative sources. */
+data class VerificationResult(
+    val status: VerificationStatus,
+    val citations: List<Citation> = emptyList(),
+    val note: String = ""
 )
 
 /** Language selection for generation. */
