@@ -1,5 +1,6 @@
 package com.nanote.app.learning
 
+import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -10,6 +11,7 @@ import com.nanote.app.data.db.NotebookEntity
 import com.nanote.app.data.db.StudyCardEntity
 import com.nanote.app.data.db.StudyDeckEntity
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
@@ -89,6 +91,9 @@ data class GenerateUiState(
     val focus: FocusMode = FocusMode.ENTIRE,
     val selectedPages: Set<Int> = emptySet(),
     val includeNeedsReview: Boolean = false,
+    // v2.3.0: hybrid engine — Enhanced Online mode + offline fallback flag
+    val enhancedOnline: Boolean = false,
+    val onlineFallback: Boolean = false,
     // results (editable before saving)
     val questions: List<GeneratedQuestion> = emptyList(),
     val cards: List<GeneratedCard> = emptyList(),
@@ -104,13 +109,17 @@ class GenerateViewModel @Inject constructor(
     private val extractor: DocumentExtractor,
     private val engine: LearningEngine,
     private val repo: StudyRepository,
-    private val library: LibraryRepository
+    private val library: LibraryRepository,
+    @ApplicationContext private val context: Context
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(GenerateUiState())
     val state: StateFlow<GenerateUiState> = _state.asStateFlow()
 
     private var job: Job? = null
+
+    /** v2.3.0: optional online knowledge / verification layer (term-level only). */
+    private val online by lazy { OnlineKnowledgeEngine(context) }
 
     init {
         viewModelScope.launch {
@@ -148,6 +157,7 @@ class GenerateViewModel @Inject constructor(
     fun setLanguage(m: LanguageMode) = _state.update { it.copy(languageMode = m) }
     fun setFocus(f: FocusMode) = _state.update { it.copy(focus = f) }
     fun setNeedsReview(v: Boolean) = _state.update { it.copy(includeNeedsReview = v) }
+    fun setEnhancedOnline(v: Boolean) = _state.update { it.copy(enhancedOnline = v) }
     fun togglePage(page: Int) = _state.update {
         val next = if (page in it.selectedPages) it.selectedPages - page else it.selectedPages + page
         it.copy(selectedPages = next)
@@ -297,11 +307,13 @@ class GenerateViewModel @Inject constructor(
         job = viewModelScope.launch {
             try {
                 val used = withContext(Dispatchers.IO) { repo.usedFactHashes() }
-                val questions = withContext(Dispatchers.Default) {
+                val generated = withContext(Dispatchers.Default) {
                     engine.generateQuestions(analysis, optionsFor(s).copy(avoidDuplicatesOf = used)) { p ->
                         _state.update { st -> st.copy(progressPercent = p.percent) }
                     }
                 }
+                // v2.3.0: optional scientific verification (Enhanced Online mode).
+                val questions = if (s.enhancedOnline) verifyQuestions(generated) else generated
                 _state.update {
                     it.copy(busy = false, progressPercent = -1, phase = GeneratePhase.RESULTS,
                         questions = questions, cards = emptyList(),
@@ -323,11 +335,12 @@ class GenerateViewModel @Inject constructor(
         job = viewModelScope.launch {
             try {
                 val used = withContext(Dispatchers.IO) { repo.usedFactHashes() }
-                val cards = withContext(Dispatchers.Default) {
+                val generated = withContext(Dispatchers.Default) {
                     engine.generateFlashcards(analysis, optionsFor(s).copy(avoidDuplicatesOf = used)) { p ->
                         _state.update { st -> st.copy(progressPercent = p.percent) }
                     }
                 }
+                val cards = if (s.enhancedOnline) verifyCards(generated) else generated
                 _state.update {
                     it.copy(busy = false, progressPercent = -1, phase = GeneratePhase.RESULTS,
                         cards = cards, questions = emptyList(),
@@ -337,6 +350,49 @@ class GenerateViewModel @Inject constructor(
                 throw e
             } catch (e: Exception) {
                 _state.update { it.copy(busy = false, phase = GeneratePhase.ANALYZED, error = e.message) }
+            }
+        }
+    }
+
+    // ---- v2.3.0: Enhanced Online mode (scientific verification) ----
+
+    /** Max items verified per run (bounds latency and request count). */
+    private val verifyCap = 24
+
+    private suspend fun verifyQuestions(list: List<GeneratedQuestion>): List<GeneratedQuestion> {
+        if (list.isEmpty()) return list
+        if (!runCatching { online.isReachable() }.getOrDefault(false)) {
+            // Dual-mode spec: with no connection, fall back to the fully
+            // offline engine — generation is never blocked.
+            _state.update { it.copy(onlineFallback = true) }
+            return list
+        }
+        _state.update { it.copy(onlineFallback = false) }
+        val capped = minOf(list.size, verifyCap)
+        return list.mapIndexed { i, q ->
+            if (i >= capped) q
+            else {
+                _state.update { st -> st.copy(progressPercent = (i + 1) * 100 / capped) }
+                val v = runCatching { online.verify(q.fact.statement, q.fact.concept) }.getOrNull()
+                if (v != null) q.copy(verification = v) else q
+            }
+        }
+    }
+
+    private suspend fun verifyCards(list: List<GeneratedCard>): List<GeneratedCard> {
+        if (list.isEmpty()) return list
+        if (!runCatching { online.isReachable() }.getOrDefault(false)) {
+            _state.update { it.copy(onlineFallback = true) }
+            return list
+        }
+        _state.update { it.copy(onlineFallback = false) }
+        val capped = minOf(list.size, verifyCap)
+        return list.mapIndexed { i, c ->
+            if (i >= capped) c
+            else {
+                _state.update { st -> st.copy(progressPercent = (i + 1) * 100 / capped) }
+                val v = runCatching { online.verify(c.fact.statement, c.fact.concept) }.getOrNull()
+                if (v != null) c.copy(verification = v) else c
             }
         }
     }
@@ -385,7 +441,8 @@ class GenerateViewModel @Inject constructor(
             GenerateUiState(
                 notes = it.notes, pdfs = it.pdfs,
                 kinds = it.kinds, difficulties = it.difficulties,
-                maxQuestions = it.maxQuestions, maxFlashcards = it.maxFlashcards
+                maxQuestions = it.maxQuestions, maxFlashcards = it.maxFlashcards,
+                enhancedOnline = it.enhancedOnline
             )
         }
     }
@@ -462,7 +519,7 @@ class StudyHomeViewModel @Inject constructor(
                 nbs.filter { it.kind == "NOTE" }.sortedByDescending { it.updatedAt } to
                     nbs.filter { it.kind == "PDF" }.sortedByDescending { it.updatedAt }
             }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList<NotebookEntity>() to emptyList())
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList<NotebookEntity>() to emptyList<NotebookEntity>())
 
     private val _stats = MutableStateFlow<GlobalCounts?>(null)
     val stats: StateFlow<GlobalCounts?> = _stats.asStateFlow()

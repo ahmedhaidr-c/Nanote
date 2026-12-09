@@ -164,6 +164,19 @@ class PracticeViewModel @Inject constructor(
         update { it.copy(elapsedMs = System.currentTimeMillis() - it.startedAt) }
     }
 
+    /** v2.3.0: edits a card in place (persisted + reflected in the queue). */
+    fun updateCard(card: StudyCardEntity) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { repo.updateCard(card) }
+            update { st ->
+                st.copy(
+                    queue = st.queue.map { if (it.id == card.id) card else it },
+                    answers = st.answers.map { if (it.card.id == card.id) it.copy(card = card) else it }
+                )
+            }
+        }
+    }
+
     private inline fun update(block: (PracticeUiState) -> PracticeUiState) {
         _state.value = block(_state.value)
     }
@@ -225,13 +238,21 @@ class FlashcardReviewViewModel @Inject constructor(
                 it.copy(
                     index = idx,
                     showingBack = false,
-                    finished = idx >= s.queue.size,
+                    finished = idx >= it.queue.size,
                     reviewedCount = s.reviewedCount + 1,
                     againCount = s.againCount + if (g == LearningScheduler.Grade.AGAIN) 1 else 0,
                     goodCount = s.goodCount + if (g >= LearningScheduler.Grade.GOOD) 1 else 0
                 )
             }
             refreshPreviews()
+        }
+    }
+
+    /** v2.3.0: edits a card in place (persisted + reflected in the queue). */
+    fun updateCard(card: StudyCardEntity) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { repo.updateCard(card) }
+            update { st -> st.copy(queue = st.queue.map { if (it.id == card.id) card else it }) }
         }
     }
 
