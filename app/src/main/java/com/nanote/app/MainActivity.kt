@@ -16,7 +16,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
-import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewModelScope
 import com.nanote.app.data.AppSettings
 import com.nanote.app.data.SettingsRepository
@@ -103,36 +102,17 @@ class MainActivity : ComponentActivity() {
                 ThemeMode.DARK -> true
             }
             NanoteTheme(darkTheme = dark, dynamicColor = settings.dynamicColors, accent = settings.accent) {
-                // Hide the system stylus hover pointer: a floating dot above the
-                // glass distracted writers. While a real pen hovers over the
-                // window the pointer icon becomes fully transparent; when the
-                // pen leaves, the platform default (mouse arrow, I-beams…) is
-                // restored untouched.
-                val hostView = androidx.compose.ui.platform.LocalView.current
-                androidx.compose.runtime.DisposableEffect(hostView) {
-                    val blank = runCatching {
-                        val bmp = android.graphics.Bitmap.createBitmap(
-                            1, 1, android.graphics.Bitmap.Config.ARGB_8888
-                        )
-                        bmp.eraseColor(0)
-                        android.view.PointerIcon.create(bmp, 0f, 0f)
-                    }.getOrNull()
-                    val job = if (blank != null) {
-                        var hiding = false
-                        lifecycleScope.launch {
-                            com.nanote.app.input.StylusInputMonitor.liveState.collect { st ->
-                                if (st.hover != hiding) {
-                                    hiding = st.hover
-                                    hostView.pointerIcon = if (hiding) blank else null
-                                }
-                            }
-                        }
-                    } else null
-                    onDispose {
-                        job?.cancel()
-                        if (blank != null) hostView.pointerIcon = null
-                    }
-                }
+                // NOTE (v2.3.7): the "hide the system hover pointer" code that
+                // used to live here was REMOVED. It called hostView.pointerIcon
+                // on every hover <-> contact transition — including a window
+                // pointer-icon update at the exact moment the pen touched the
+                // glass. On OEM ROMs with active-stylus pipelines that update
+                // can re-route the input channel and cancel the in-progress
+                // touch stream: the stroke died a few hundred milliseconds
+                // into EVERY pen-down (all pens and the eraser end alike),
+                // forcing the user to lift and re-touch constantly. The
+                // platform default pointer behaviour is restored — writing
+                // stability always wins over a cosmetic hover cursor.
                 // The Android WINDOW background comes from the system night mode
                 // (values-night), NOT from the in-app theme. When the user picks
                 // light while the system is dark, every window-level surface
@@ -216,7 +196,7 @@ class MainActivity : ComponentActivity() {
 }
 
 /** One-shot dialog about the previous session's crash (bilingual, no string
- *  resources needed — diagnostics are meant to be readable everywhere). */
+ * resources needed — diagnostics are meant to be readable everywhere). */
 @androidx.compose.runtime.Composable
 private fun CrashReportDialog(
     summary: String,
