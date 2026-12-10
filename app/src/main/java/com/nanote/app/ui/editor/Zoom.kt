@@ -1,6 +1,8 @@
 package com.nanote.app.ui.editor
 
+import android.view.Choreographer
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.MonotonicFrameClock
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -14,6 +16,26 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+
+/**
+ * Choreographer-backed MonotonicFrameClock. Every Compose animation drives
+ * itself with withFrameNanos, which REQUIRES such a clock in the coroutine
+ * context; a bare Dispatchers.Main scope has none — that is exactly how the
+ * v2.3.2 crash happened ("A MonotonicFrameClock is not available in this
+ * CoroutineContext", thrown on the main thread from a fast page swipe).
+ */
+private object UiFrameClock : MonotonicFrameClock {
+    override suspend fun <R> withFrameNanos(onFrame: (frameTimeNanos: Long) -> R): R =
+        suspendCancellableCoroutine { cont ->
+            val choreographer = Choreographer.getInstance()
+            val callback = Choreographer.FrameCallback { nanos ->
+                cont.resumeWith(Result.success(onFrame(nanos)))
+            }
+            choreographer.postFrameCallback(callback)
+            cont.invokeOnCancellation { choreographer.removeFrameCallback(callback) }
+        }
+}
 
 /**
  * Pan/zoom state for the editor canvas.
@@ -63,7 +85,9 @@ class ZoomState {
         clamp()
     }
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    /** Dispatchers.Main + [UiFrameClock] — the clock is what Animatable
+     *  animations require; without it every fast swipe crashed the app. */
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main + UiFrameClock)
     private var flingJob: Job? = null
 
     /**
@@ -86,33 +110,45 @@ class ZoomState {
      * finger is lifted and slow down with an exponential decay, so a fast,
      * long swipe flips several pages while a gentle one barely moves.
      * Velocities are in screen pixels per second.
+     *
+     * Runs in [scope] — the editor's scope with its Choreographer-backed [UiFrameClock] supplying the
+     * withFrameNanos heartbeat that Animatable.animateDecay requires. The old
+     * Dispatchers.Main-only scope threw IllegalStateException
+     * "A MonotonicFrameClock is not available in this CoroutineContext" and
+     * killed the app on every fast swipe (v2.3.2 crash report).
      */
     fun fling(vx: Float, vy: Float) {
         stopFling()
         if (!flingEnabled) return
         if (kotlin.math.abs(vx) < 200f && kotlin.math.abs(vy) < 200f) return
         flingJob = scope.launch {
-            // Each axis decays independently; the per-frame delta is applied to
-            // the pan from inside the animation block (no frame clock needed).
-            coroutineScope {
-                val ax = Animatable(0f)
-                val ay = Animatable(0f)
-                launch {
-                    var last = 0f
-                    ax.animateDecay(vx, exponentialDecay(frictionMultiplier = 1.6f)) {
-                        val dx = value - last
-                        last = value
-                        if (dx != 0f) panBy(Offset(dx, 0f))
+            try {
+                // Each axis decays independently; the per-frame delta is applied
+                // to the pan from inside the animation block.
+                coroutineScope {
+                    val ax = Animatable(0f)
+                    val ay = Animatable(0f)
+                    launch {
+                        var last = 0f
+                        ax.animateDecay(vx, exponentialDecay(frictionMultiplier = 1.6f)) {
+                            val dx = value - last
+                            last = value
+                            if (dx != 0f) panBy(Offset(dx, 0f))
+                        }
+                    }
+                    launch {
+                        var last = 0f
+                        ay.animateDecay(vy, exponentialDecay(frictionMultiplier = 1.6f)) {
+                            val dy = value - last
+                            last = value
+                            if (dy != 0f) panBy(Offset(0f, dy))
+                        }
                     }
                 }
-                launch {
-                    var last = 0f
-                    ay.animateDecay(vy, exponentialDecay(frictionMultiplier = 1.6f)) {
-                        val dy = value - last
-                        last = value
-                        if (dy != 0f) panBy(Offset(0f, dy))
-                    }
-                }
+            } catch (e: IllegalStateException) {
+                // Frame clock missing (should not happen — [scope] carries [UiFrameClock]): settle where we are instead of crashing.
+                // CancellationException is not an IllegalStateException, so a
+                // stopFling() cancel still propagates normally.
             }
         }
     }
