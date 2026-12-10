@@ -60,6 +60,7 @@ import com.nanote.app.domain.PenConfig
 import com.nanote.app.data.FingerAction as FingerActionSettings
 import com.nanote.app.data.PalmRejection
 import com.nanote.app.input.StylusInputMonitor
+import com.nanote.app.input.InputEventLogger
 import com.nanote.app.domain.ShapeConfig
 import com.nanote.app.domain.ShapeType
 import com.nanote.app.domain.StrokeDto
@@ -252,6 +253,14 @@ private fun handlePositions(bb: FloatArray): Array<Pair<Float, Float>> {
 /** Trail fade-out time once the laser dwell time has elapsed. */
 private const val LASER_FADE_MS = 450
 
+/** Debug names of the gesture modes (input diagnostics only). */
+private fun modeName(mode: Int): String = when (mode) {
+    MODE_PAN -> "PAN"; MODE_DRAW -> "DRAW"; MODE_ERASE -> "ERASE"; MODE_LASSO -> "LASSO"
+    MODE_MOVE -> "MOVE"; MODE_ZOOM -> "ZOOM"; MODE_LASER -> "LASER"; MODE_HANDLE -> "HANDLE"
+    MODE_PLACE -> "PLACE"; MODE_TEXTDRAG -> "TEXTDRAG"; MODE_IGNORE -> "IGNORE"
+    else -> "?"
+}
+
 @Composable
 fun NoteCanvas(
     state: EditorUiState,
@@ -432,6 +441,9 @@ fun NoteCanvas(
                     cb.value.onCanvasInput()
                     val s = st.value
                     lastPointerType = down.type
+                    if (InputEventLogger.enabled) InputEventLogger.gestureDown(
+                        down.id.value, down.type.toString(), down.pressure, s.tool.name
+                    )
                     // var: a palm-first gesture hands all of these over to the
                     // pen the moment it touches (see "stylus preemption" below).
                     var isStylus = down.type == PointerType.Stylus
@@ -587,9 +599,24 @@ fun NoteCanvas(
                     var upTime = down.uptimeMillis
 
                     fun processActive(active: androidx.compose.ui.input.pointer.PointerInputChange) {
-                        // The text-selection handles consume their drags — never ink
-                        // through them with the pen either.
-                        if (active.isConsumed) return
+                        // The text-selection handles consume their drags — but
+                        // that gate only ever applied to FINGERS. A stylus / pen
+                        // eraser / mouse stroke owns the gesture: another
+                        // layer's consumption must never starve the ink
+                        // (v2.3.7 — silently dropping consumed pen moves could
+                        // freeze the stroke mid-write).
+                        if (active.isConsumed && active.type == PointerType.Touch) {
+                            if (InputEventLogger.enabled) InputEventLogger.gestureDrop("consumed", active.id.value)
+                            return
+                        }
+                        if (InputEventLogger.enabled) {
+                            val alive = when (mode) {
+                                MODE_DRAW -> liveStrokePageId != null || liveShapePageId != null
+                                MODE_ERASE -> pageId != null
+                                else -> true
+                            }
+                            InputEventLogger.gestureMove(active.id.value, active.pressure, alive, st.value.tool.name)
+                        }
                         val pos = active.position
                         val delta = pos - lastPos
                         lastPos = pos
@@ -646,6 +673,13 @@ fun NoteCanvas(
                         }
                     }
 
+                    // v2.3.7: the gesture loop (and the clean-up after it) is
+                    // wrapped in try/finally. If the pointerInput coroutine is
+                    // ever cancelled mid-gesture (canvas disposal / composition
+                    // change), the finally closes the stroke exactly like a
+                    // normal pen lift instead of leaving it dangling.
+                    var gestureClosed = false
+                    try {
                     while (true) {
                         // Holding the pen still: straighten the highlighter stroke or turn a
                         // closed pen loop into a lasso selection (Notewise-style).
@@ -662,6 +696,7 @@ fun NoteCanvas(
                         }
                         if (event == null) {
                             holdDone = true
+                            if (InputEventLogger.enabled) InputEventLogger.holdFired(cur.tool.name)
                             if (cur.tool == Tool.HIGHLIGHTER) {
                                 cb.value.strokeStraighten()
                             } else {
@@ -693,6 +728,19 @@ fun NoteCanvas(
                         val pressed = event.changes.filter { it.pressed }
                         if (pressed.isEmpty()) {
                             upTime = event.changes.firstOrNull()?.uptimeMillis ?: upTime
+                            if (InputEventLogger.enabled) {
+                                // A CANCEL from the system arrives exactly like this
+                                // (all pointers gone while one was just pressed) —
+                                // the flags make the difference visible in the log.
+                                val cancelled = event.changes.any { it.previousPressed } &&
+                                    event.changes.any { it.isConsumed }
+                                InputEventLogger.gestureEnd(
+                                    cancelled = cancelled,
+                                    mode = modeName(mode),
+                                    strokePoints = liveStrokeState.value?.points?.size ?: 0,
+                                    durationMs = upTime - down.uptimeMillis
+                                )
+                            }
                             break
                         }
                         // Gesture still in progress — keep the autosave quiet.
@@ -743,6 +791,7 @@ fun NoteCanvas(
                                         farMoved = true
                                         holdDone = true // the rebound gesture starts fresh
                                         zoom.stopFling()
+                                        if (InputEventLogger.enabled) InputEventLogger.preempted()
                                         when (effTool) {
                                             Tool.PEN, Tool.HIGHLIGHTER -> {
                                                 mode = MODE_DRAW
@@ -945,6 +994,45 @@ fun NoteCanvas(
                             }
                         }
                         else -> Unit
+                    }
+                    gestureClosed = true
+                    } finally {
+                        if (!gestureClosed) {
+                            if (InputEventLogger.enabled) {
+                                InputEventLogger.gestureCoroutineCancelled(modeName(mode))
+                            }
+                            when (mode) {
+                                MODE_DRAW -> {
+                                    if (drawingShape) {
+                                        val pid = liveShapePageId
+                                        val rect = liveShape
+                                        liveShape = null
+                                        liveShapePageId = null
+                                        if (pid != null && rect != null && farMoved) {
+                                            val cfg = st.value.shapeConfig
+                                            cb.value.strokeCommitShape(
+                                                pid, cfg.shapeType,
+                                                rect.x1, rect.y1, rect.x2, rect.y2
+                                            )
+                                        }
+                                    } else {
+                                        cb.value.strokeEnd()
+                                        liveStrokePageId = null
+                                    }
+                                }
+                                MODE_ERASE -> cb.value.endErase()
+                                MODE_LASER -> cb.value.laserEnd()
+                                MODE_HANDLE -> cb.value.selectionTransformEnd()
+                                MODE_LASSO -> {
+                                    cb.value.lassoEnd()
+                                    lassoPageId = null
+                                }
+                                MODE_MOVE -> cb.value.endSelectionMove()
+                                MODE_PLACE -> cb.value.placeEnd()
+                                MODE_TEXTDRAG -> liveTextRect = null
+                                else -> Unit
+                            }
+                        }
                     }
                 }
             }
@@ -1283,7 +1371,8 @@ fun NoteCanvas(
 
         // No in-app hover cursor: a floating dot / ring above the glass
         // distracted writers (and forced a recomposition on every stylus
-        // event). The system stylus hover pointer is hidden as well — see
-        // MainActivity.
+        // event). The system pointer is left at its platform default too —
+        // see MainActivity (v2.3.7: manipulating it mid-touch could cancel
+        // the pen stream on some OEM ROMs).
     }
 }
