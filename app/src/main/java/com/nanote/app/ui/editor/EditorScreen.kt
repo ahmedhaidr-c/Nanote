@@ -199,7 +199,7 @@ fun EditorScreen(
                 if (longPress) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                 vm.textSelectAt(pageId, x, y, longPress)
             },
-            onDismissTextSelection = vm::clearTextSelection,
+            onDismissTextSelection = { vm.clearTextSelection() },
             onVisiblePages = vm::onVisiblePagesChanged,
             onCurrentPage = vm::setCurrentPage,
             onZoom = vm::reportZoom,
@@ -239,7 +239,6 @@ fun EditorScreen(
             }
         }
     }
-
     fun convertHandwriting() {
         val pageId = state.selectedPageId ?: return
         recognizing = true
@@ -259,7 +258,7 @@ fun EditorScreen(
     val imagePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.GetMultipleContents()
     ) { uris -> vm.importImages(uris) }
-    var cameraUri by remember { mutableStateOf<android.graphics.Uri?>(null) }
+    var cameraUri by remember { mutableStateOf<android.net.Uri?>(null) }
     val cameraPicker = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
         if (ok) cameraUri?.let { vm.importImages(listOf(it)) }
         cameraUri = null
@@ -542,7 +541,7 @@ fun EditorScreen(
                             vm.clearTextSelection()
                         },
                         onRunOcr = { ocrPrompt?.let { vm.runOcr(it) } },
-                        onDismissOcr = vm::dismissOcrPrompt()
+                        onDismissOcr = { vm.dismissOcrPrompt() }
                     )
 
                     // ---- Top bar ----
@@ -1017,7 +1016,7 @@ private fun PageIndicatorChip(current: Int, total: Int, modifier: Modifier = Mod
             modifier = Modifier.semantics { contentDescription = desc }
         ) {
             Column(
-                horizontalAlignment = Alignment.CenterVertically,
+                horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
             ) {
                 Text(
