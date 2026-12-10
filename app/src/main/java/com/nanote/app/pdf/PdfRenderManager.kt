@@ -215,7 +215,10 @@ class PdfRenderManager @Inject constructor(
     ): Bitmap? {
         val temporary = openPath != file.absolutePath
         diagnostics.markRenderStart(file, index, "render")
-        try {
+        // try/catch/finally is the RETURN expression here — a block-bodied
+        // function has no implicit last-expression return (only lambdas do),
+        // and v2.3.2's first push shipped exactly that mistake, killing CI.
+        return try {
             // Bind the renderer to the requested file (thumbnails are
             // rendered without a prior open() call).
             ensureOpenLocked(file)
