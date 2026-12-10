@@ -18,8 +18,8 @@ import { GITHUB_LATEST_RELEASE_API, GITHUB_RELEASES_URL } from "./constants";
  *  constants, so they can never disagree with what the user downloads.
  *  If the file is ever absent from a deployment, the button transparently
  *  falls back to the identical APK on GitHub Releases. */
-const LOCAL_APK_URL = "/downloads/Nanote-v2.3.6.apk";
-const LOCAL_APK_VERSION = "2.3.6";
+const LOCAL_APK_URL = "/downloads/Nanote-v2.3.7.apk";
+const LOCAL_APK_VERSION = "2.3.7";
 const LOCAL_APK_SIZE_MB = "51.8";
 const LOCAL_APK_FILE = `Nanote-v${LOCAL_APK_VERSION}.apk`;
 
