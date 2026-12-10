@@ -19,6 +19,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -27,13 +28,16 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -42,6 +46,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.nanote.app.R
 import com.nanote.app.input.CapabilityStatus
+import com.nanote.app.input.InputEventLogger
 import com.nanote.app.input.StylusCapabilities
 import com.nanote.app.input.StylusInputMonitor
 
@@ -183,6 +188,90 @@ fun StylusTestScreen(onBack: () -> Unit) {
                 ) {
                     Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         logLines.takeLast(12).reversed().forEach {
+                            Text(it, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+                        }
+                    }
+                }
+            }
+            HorizontalDivider()
+
+            // ---- input diagnostics (v2.3.7) ----
+            // Temporary diagnostic mode: while ON, the canvas gesture handler
+            // records every pen event + anomalies (MOVE gaps, cancellations,
+            // pointer-id changes) into an in-memory ring buffer. Off by default
+            // — logging costs a single volatile read per event when disabled.
+            Text(
+                "Input Diagnostics · تشخيص الإدخال",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.primary
+            )
+            val ctx = androidx.compose.ui.platform.LocalContext.current
+            var diagOn by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(InputEventLogger.enabled) }
+            // Periodic refresh while recording so the log tail stays live.
+            var diagTick by androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(0) }
+            androidx.compose.runtime.LaunchedEffect(diagOn) {
+                while (diagOn) {
+                    kotlinx.coroutines.delay(250)
+                    diagTick++
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    if (diagOn) "Recording — write in the editor, then come back\nيعمل — اكتب في المحرر ثم ارجع هنا"
+                    else "Off — enable while reproducing an issue\nمعطّل — فعّله عند تكرار المشكلة",
+                    Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Switch(
+                    checked = diagOn,
+                    onCheckedChange = {
+                        diagOn = it
+                        InputEventLogger.enabled = it
+                        if (it) InputEventLogger.clear()
+                    }
+                )
+            }
+            // Re-read the buffer only when refreshed / toggled.
+            val diagLines = androidx.compose.runtime.remember(diagTick, diagOn) { InputEventLogger.snapshot() }
+            Text(
+                InputEventLogger.summary(),
+                style = MaterialTheme.typography.labelMedium,
+                fontFamily = FontFamily.Monospace
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = {
+                    InputEventLogger.clear()
+                    diagTick++
+                }) { Text("Clear") }
+                Button(onClick = {
+                    val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(android.content.Intent.EXTRA_SUBJECT, "NaNote input diagnostics")
+                        putExtra(
+                            android.content.Intent.EXTRA_TEXT,
+                            buildString {
+                                appendLine("NaNote input diagnostics")
+                                appendLine(InputEventLogger.summary())
+                                appendLine()
+                                InputEventLogger.snapshot().forEach { appendLine(it) }
+                            }
+                        )
+                    }
+                    runCatching { ctx.startActivity(android.content.Intent.createChooser(send, null)) }
+                }) { Text("Share") }
+            }
+            if (diagLines.isNotEmpty()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        diagLines.takeLast(40).reversed().forEach {
                             Text(it, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
                         }
                     }
