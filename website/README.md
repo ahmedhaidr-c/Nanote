@@ -57,3 +57,9 @@ const LOCAL_APK_URL = "/downloads/Nanote-vX.Y.Z.apk";
 const LOCAL_APK_VERSION = "X.Y.Z";
 const LOCAL_APK_SIZE_MB = "…";
 ```
+
+## License
+
+The website is part of the Nanote project (MIT License). It lives in the
+[`website/`](https://github.com/ahmedhaidr-c/Nanote/tree/main/website) folder of
+the repository; the Android app source lives at the repository root.
