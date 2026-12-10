@@ -74,12 +74,18 @@ data class StylusObservations(
  */
 object StylusInputMonitor {
 
-    val buttonEvents: SharedFlow<StylusButtonEvent> =
-        MutableSharedFlow<StylusButtonEvent>(extraBufferCapacity = 16).asSharedFlow()
+    // Emission goes through the PRIVATE sources below; the public properties
+    // are read-only views. Never cast a view back to MutableSharedFlow —
+    // asSharedFlow() wraps the flow in a ReadonlySharedFlow and such a cast
+    // throws ClassCastException on the main thread (that is exactly how
+    // v2.3.3 crashed on every stylus hover / barrel button / eraser touch).
+    private val _buttonEvents = MutableSharedFlow<StylusButtonEvent>(extraBufferCapacity = 16)
+    /** Barrel-button events, already de-bounced and classified. */
+    val buttonEvents: SharedFlow<StylusButtonEvent> = _buttonEvents.asSharedFlow()
 
+    private val _eventLog = MutableSharedFlow<String>(extraBufferCapacity = 64)
     /** Human-readable event log for the stylus test screen. */
-    val eventLog: SharedFlow<String> =
-        MutableSharedFlow<String>(extraBufferCapacity = 64).asSharedFlow()
+    val eventLog: SharedFlow<String> = _eventLog.asSharedFlow()
 
     private val _liveState = MutableStateFlow(StylusLiveState())
     /** Live stylus state; recomposes whatever collects it (hover cursor…). */
@@ -268,7 +274,7 @@ object StylusInputMonitor {
     }
 
     private fun logEvent(message: String) {
-        (eventLog as MutableSharedFlow).tryEmit(message)
+        _eventLog.tryEmit(message)
     }
 
     private fun emitPrimary() {
@@ -280,13 +286,13 @@ object StylusInputMonitor {
             // cancel its pending single-press action.
             pendingSingle?.let { handler.removeCallbacks(it) }
             pendingSingle = null
-            (buttonEvents as MutableSharedFlow).tryEmit(
+            _buttonEvents.tryEmit(
                 StylusButtonEvent(StylusButtonKind.PRIMARY, StylusButtonPressType.DOUBLE)
             )
         } else {
             val pending = Runnable {
                 pendingSingle = null
-                (buttonEvents as MutableSharedFlow).tryEmit(
+                _buttonEvents.tryEmit(
                     StylusButtonEvent(StylusButtonKind.PRIMARY, StylusButtonPressType.SINGLE)
                 )
             }
@@ -296,7 +302,7 @@ object StylusInputMonitor {
     }
 
     private fun emitSecondary() {
-        (buttonEvents as MutableSharedFlow).tryEmit(StylusButtonEvent(StylusButtonKind.SECONDARY, StylusButtonPressType.SINGLE))
+        _buttonEvents.tryEmit(StylusButtonEvent(StylusButtonKind.SECONDARY, StylusButtonPressType.SINGLE))
     }
 
     /** Stylus-like input devices visible to the app (for the diagnostics list). */

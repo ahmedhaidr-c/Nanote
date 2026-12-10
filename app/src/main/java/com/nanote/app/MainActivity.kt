@@ -71,16 +71,18 @@ class MainActivity : ComponentActivity() {
         super.attachBaseContext(com.nanote.app.util.LocaleController.apply(newBase))
     }
 
-    // Passive stylus observer (barrel buttons / tilt / hover) — never consumes events.
+    // Passive stylus observer (barrel buttons / tilt / hover) — never consumes
+    // events and can never take the app down: anything the observer throws is
+    // swallowed here and the input continues to normal dispatch untouched.
     override fun dispatchTouchEvent(ev: android.view.MotionEvent?): Boolean {
-        ev?.let { com.nanote.app.input.StylusInputMonitor.onTouchEvent(it) }
+        ev?.let { runCatching { com.nanote.app.input.StylusInputMonitor.onTouchEvent(it) } }
         return super.dispatchTouchEvent(ev)
     }
 
     override fun dispatchGenericMotionEvent(ev: android.view.MotionEvent?): Boolean {
         // Purely observational: the stylus hover is recorded but the event
         // itself always continues to the normal view/Compose dispatch.
-        ev?.let { com.nanote.app.input.StylusInputMonitor.onGenericMotionEvent(it) }
+        ev?.let { runCatching { com.nanote.app.input.StylusInputMonitor.onGenericMotionEvent(it) } }
         return super.dispatchGenericMotionEvent(ev)
     }
 
