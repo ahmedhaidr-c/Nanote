@@ -16,6 +16,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewModelScope
 import com.nanote.app.data.AppSettings
 import com.nanote.app.data.SettingsRepository
@@ -102,6 +103,36 @@ class MainActivity : ComponentActivity() {
                 ThemeMode.DARK -> true
             }
             NanoteTheme(darkTheme = dark, dynamicColor = settings.dynamicColors, accent = settings.accent) {
+                // Hide the system stylus hover pointer: a floating dot above the
+                // glass distracted writers. While a real pen hovers over the
+                // window the pointer icon becomes fully transparent; when the
+                // pen leaves, the platform default (mouse arrow, I-beams…) is
+                // restored untouched.
+                val hostView = androidx.compose.ui.platform.LocalView.current
+                androidx.compose.runtime.DisposableEffect(hostView) {
+                    val blank = runCatching {
+                        val bmp = android.graphics.Bitmap.createBitmap(
+                            1, 1, android.graphics.Bitmap.Config.ARGB_8888
+                        )
+                        bmp.eraseColor(0)
+                        android.view.PointerIcon.create(bmp, 0f, 0f)
+                    }.getOrNull()
+                    val job = if (blank != null) {
+                        var hiding = false
+                        lifecycleScope.launch {
+                            com.nanote.app.input.StylusInputMonitor.liveState.collect { st ->
+                                if (st.hover != hiding) {
+                                    hiding = st.hover
+                                    hostView.pointerIcon = if (hiding) blank else null
+                                }
+                            }
+                        }
+                    } else null
+                    onDispose {
+                        job?.cancel()
+                        if (blank != null) hostView.pointerIcon = null
+                    }
+                }
                 // The Android WINDOW background comes from the system night mode
                 // (values-night), NOT from the in-app theme. When the user picks
                 // light while the system is dark, every window-level surface
