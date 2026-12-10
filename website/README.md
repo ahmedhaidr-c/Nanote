@@ -45,8 +45,8 @@ To serve the APK from your own deployment:
 
 ```bash
 # download the current release once…
-curl -L -o public/downloads/Nanote-v2.3.5.apk \
-  https://github.com/ahmedhaidr-c/Nanote/releases/latest/download/Nanote-v2.3.5.apk
+curl -L -o public/downloads/Nanote-v2.3.6.apk \
+  https://github.com/ahmedhaidr-c/Nanote/releases/latest/download/Nanote-v2.3.6.apk
 ```
 
 The version shown on the page is referenced from a single place:
@@ -57,9 +57,3 @@ const LOCAL_APK_URL = "/downloads/Nanote-vX.Y.Z.apk";
 const LOCAL_APK_VERSION = "X.Y.Z";
 const LOCAL_APK_SIZE_MB = "…";
 ```
-
-## License
-
-The website is part of the Nanote project (MIT License). It lives in the
-[`website/`](https://github.com/ahmedhaidr-c/Nanote/tree/main/website) folder of
-the repository; the Android app source lives at the repository root.

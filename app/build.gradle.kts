@@ -25,8 +25,8 @@ android {
         applicationId = "com.nanote.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 25
-        versionName = "2.3.5"
+        versionCode = 26
+        versionName = "2.3.6"
         // The on-device translation engine (ML Kit) ships per-ABI native
         // libraries (~16 MB each). x86 / x86_64 only serve emulators — dropping
         // them halves the APK size while covering all physical devices.
@@ -126,7 +126,7 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
     // PDF engines
-    implementation("com.tom-roush:pdfbox-android:2.0.27.0")
+    implementation("com.tom_roush:pdfbox-android:2.0.27.0")
     implementation("androidx.documentfile:documentfile:1.0.1")
 
     // OCR for scanned PDFs — thin Google Play Services wrapper; the model is

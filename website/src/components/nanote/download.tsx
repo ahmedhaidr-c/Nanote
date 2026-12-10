@@ -14,12 +14,12 @@ import { NanoteMark } from "./icon";
 import { GITHUB_LATEST_RELEASE_API, GITHUB_RELEASES_URL } from "./constants";
 
 /** APK served directly from this site (the default, always fastest). Single
- *  source of truth — the heading, the file name and the button all use these
- *  constants, so they can never disagree with what the user downloads.
- *  If the file is ever absent from a deployment, the button transparently
- *  falls back to the identical APK on GitHub Releases. */
-const LOCAL_APK_URL = "/downloads/Nanote-v2.3.5.apk";
-const LOCAL_APK_VERSION = "2.3.5";
+ * source of truth — the heading, the file name and the button all use these
+ * constants, so they can never disagree with what the user downloads.
+ * If the file is ever absent from a deployment, the button transparently
+ * falls back to the identical APK on GitHub Releases. */
+const LOCAL_APK_URL = "/downloads/Nanote-v2.3.6.apk";
+const LOCAL_APK_VERSION = "2.3.6";
 const LOCAL_APK_SIZE_MB = "51.8";
 const LOCAL_APK_FILE = `Nanote-v${LOCAL_APK_VERSION}.apk`;
 
@@ -57,7 +57,7 @@ const INSTALL_STEPS = [
 ] as const;
 
 /** Soft gradient glows that replace the old hero-photo texture inside the
- *  download card — zero asset bytes, same depth. */
+ * download card — zero asset bytes, same depth. */
 const CARD_GLOW_STYLE = {
   backgroundImage: [
     "radial-gradient(38rem 22rem at 85% 10%, rgba(125, 211, 252, 0.18), transparent 60%)",
