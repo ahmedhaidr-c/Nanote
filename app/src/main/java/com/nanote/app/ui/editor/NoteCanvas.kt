@@ -228,6 +228,11 @@ private const val HANDLE_ROTATE = 8
 
 /** Pen must stay still this long to straighten a highlighter / convert a loop. */
 private const val HOLD_MS = 420L
+// Grace window after a hold timeout: a busy main thread (autosave, a heavy
+// render) delays event dispatch and starves the timeout while the pen is
+// still moving. Only a pen that stays silent for the grace window too is
+// really being held still.
+private const val HOLD_GRACE_MS = 48L
 
 /** Positions (page-local) of the eight resize handles of a selection box. */
 private fun handlePositions(bb: FloatArray): Array<Pair<Float, Float>> {
@@ -271,10 +276,11 @@ fun NoteCanvas(
     val livePlaceRect by live.livePlaceRect.collectAsState()
     val livePlacePage by live.livePlacePage.collectAsState()
     val pendingImageCount = pendingImages.size
-    // Universal Stylus System: live pen state (hover position, tilt, eraser…)
-    // from the passive event monitor — powers the hover cursor.
-    val stylusLive by com.nanote.app.input.StylusInputMonitor.liveState.collectAsState()
-    var canvasPosInWindow by remember { mutableStateOf(Offset.Zero) }
+    // Universal Stylus System: the live pen state is deliberately NOT
+    // collected here. Collecting it recomposed this whole canvas on EVERY
+    // stylus event (hover and touch alike) — a needless per-event cost. The
+    // monitor is still read reactively by the diagnostics screens and
+    // non-reactively by the palm rejection below (stylusActiveRecently).
     // Laser pointer (drawn here, never in an overlay that could intercept gestures).
     val laserTrail by live.laserTrail.collectAsState()
     val laserDrawing by live.laserDrawing.collectAsState()
@@ -398,11 +404,6 @@ fun NoteCanvas(
                 canvasSize = it
                 zoom.updateViewport(it)
             }
-            .onGloballyPositioned {
-                // Hover events arrive in window coordinates — remember where
-                // this canvas sits so the hover cursor can be drawn locally.
-                canvasPosInWindow = it.positionInWindow()
-            }
             .onPreviewKeyEvent { event ->
                 // Hardware keyboard page navigation.
                 if (event.type == androidx.compose.ui.input.key.KeyEventType.KeyUp) {
@@ -426,10 +427,12 @@ fun NoteCanvas(
                     cb.value.onCanvasTouch()
                     val s = st.value
                     lastPointerType = down.type
-                    val isStylus = down.type == PointerType.Stylus
-                    val isPenEraser = down.type == PointerType.Eraser
-                    val isMouse = down.type == PointerType.Mouse
-                    val isFinger = !isStylus && !isMouse && !isPenEraser
+                    // var: a palm-first gesture hands all of these over to the
+                    // pen the moment it touches (see "stylus preemption" below).
+                    var isStylus = down.type == PointerType.Stylus
+                    var isPenEraser = down.type == PointerType.Eraser
+                    var isMouse = down.type == PointerType.Mouse
+                    var isFinger = !isStylus && !isMouse && !isPenEraser
                     // Finger drawing is gated by palm rejection: STRICT keeps
                     // drawing stylus-only; AUTO blocks fingers whenever the pen
                     // is in range (hover included) with a short grace period;
@@ -445,7 +448,7 @@ fun NoteCanvas(
                             PalmRejection.AUTO -> !StylusInputMonitor.stylusActiveRecently(4000L)
                             else -> false // STRICT: only the stylus draws
                         }
-                    val canDraw = isStylus || isMouse || isPenEraser || fingerCanDraw
+                    var canDraw = isStylus || isMouse || isPenEraser || fingerCanDraw
                     val fingerIgnore = isFinger && fingerAction == FingerActionSettings.IGNORE
 
                     // Hand tool always pans, regardless of pointer type.
@@ -648,6 +651,7 @@ fun NoteCanvas(
                             )
                         val event = if (holdEnabled) {
                             withTimeoutOrNull(HOLD_MS) { awaitPointerEvent() }
+                                ?: withTimeoutOrNull(HOLD_GRACE_MS) { awaitPointerEvent() }
                         } else {
                             awaitPointerEvent()
                         }
@@ -687,17 +691,95 @@ fun NoteCanvas(
                             break
                         }
 
-                        // Palm rejection: while working with a stylus, ignore touch pointers.
-                        val workingWithStylus = isStylus &&
+                        // ---- Stylus preemption ----
+                        // The palm very often lands on the glass a moment BEFORE
+                        // the pen tip. Such a gesture starts as a finger pan (or a
+                        // finger drawing); the moment the pen touches, the pen
+                        // takes the gesture over entirely and writing / erasing
+                        // begins mid-gesture — the user never has to lift the pen
+                        // and start again just because the hand settled first.
+                        if (!isStylus && !isPenEraser &&
+                            (mode == MODE_PAN || mode == MODE_ZOOM || mode == MODE_IGNORE ||
+                                (isFinger && (mode == MODE_DRAW || mode == MODE_ERASE)))
+                        ) {
+                            val pen = pressed.firstOrNull {
+                                it.type == PointerType.Stylus || it.type == PointerType.Eraser
+                            }
+                            if (pen != null) {
+                                val ps = st.value
+                                val effTool = when {
+                                    pen.type == PointerType.Eraser -> Tool.ERASER
+                                    ps.tool == Tool.HAND -> Tool.HAND
+                                    else -> ps.tool
+                                }
+                                if (effTool == Tool.PEN || effTool == Tool.HIGHLIGHTER ||
+                                    effTool == Tool.ERASER || effTool == Tool.LASSO
+                                ) {
+                                    val pd = zoom.screenToContent(pen.position)
+                                    val hitP = layoutState.value.pageAt(pd.x, pd.y)
+                                    if (hitP != null) {
+                                        // End the finger gesture cleanly before the pen takes over.
+                                        if (mode == MODE_DRAW) {
+                                            cb.value.strokeCancel()
+                                            liveStrokePageId = null
+                                        }
+                                        if (mode == MODE_ERASE) cb.value.endErase()
+                                        setPage(hitP)
+                                        isStylus = pen.type == PointerType.Stylus
+                                        isPenEraser = pen.type == PointerType.Eraser
+                                        isMouse = false
+                                        isFinger = false
+                                        canDraw = true
+                                        activeId = pen.id
+                                        lastPointerType = pen.type
+                                        lastPos = pen.position
+                                        farMoved = true
+                                        holdDone = true // the rebound gesture starts fresh
+                                        zoom.stopFling()
+                                        when (effTool) {
+                                            Tool.PEN, Tool.HIGHLIGHTER -> {
+                                                mode = MODE_DRAW
+                                                liveStrokePageId = hitP.id
+                                                cb.value.strokeBegin(
+                                                    hitP.id,
+                                                    InkPoint(pd.x - pageLeft, pd.y - pageTop, pen.pressure, pen.uptimeMillis)
+                                                )
+                                            }
+                                            Tool.LASSO -> {
+                                                mode = MODE_LASSO
+                                                lassoPageId = hitP.id
+                                                cb.value.lassoBegin(
+                                                    hitP.id,
+                                                    InkPoint(pd.x - pageLeft, pd.y - pageTop, pen.pressure, pen.uptimeMillis)
+                                                )
+                                            }
+                                            else -> {
+                                                mode = MODE_ERASE
+                                                cb.value.eraseAt(hitP.id, pd.x - pageLeft, pd.y - pageTop)
+                                            }
+                                        }
+                                        continue
+                                    }
+                                }
+                            }
+                        }
+
+                        // Palm rejection: while the pen — tip OR eraser end — is
+                        // working, finger pointers (the palm resting on the glass)
+                        // never alter the gesture: no pinch-zoom conversion, no
+                        // panning. Only the pen keeps inking / erasing.
+                        val workingWithPen = (isStylus || isPenEraser) &&
                             (mode == MODE_DRAW || mode == MODE_ERASE || mode == MODE_LASSO ||
                                 mode == MODE_MOVE || mode == MODE_LASER || mode == MODE_HANDLE || mode == MODE_PLACE)
-                        if (workingWithStylus && pressed.any { it.type == PointerType.Touch }) {
+                        if (workingWithPen && pressed.any { it.type == PointerType.Touch }) {
                             pressed.firstOrNull { it.id == activeId && it.type != PointerType.Touch }
                                 ?.let { processActive(it) }
                             continue
                         }
 
-                            if (mode != MODE_PAN && mode != MODE_ZOOM && pressed.size >= 2) {
+                            if (mode != MODE_PAN && mode != MODE_ZOOM && pressed.size >= 2 &&
+                                !((isStylus || isPenEraser) && pressed.any { it.type == PointerType.Touch })
+                            ) {
                                 // second finger arrived while touch-drawing -> convert to pinch zoom
                                 when (mode) {
                                     MODE_DRAW -> {
@@ -1192,50 +1274,9 @@ fun NoteCanvas(
             }
         }
 
-        // Universal Stylus System: hover cursor — a soft ring that follows the
-        // pen while it floats above the glass. It previews the active tool's
-        // size (or the eraser radius) at the exact landing position and never
-        // intercepts events. Screen coordinates (canvas-local).
-        val ls = stylusLive
-        val hoverCfg = st.value.stylus
-        if (ls.hover && hoverCfg.hoverCursor) {
-            val localX = ls.hoverX - canvasPosInWindow.x
-            val localY = ls.hoverY - canvasPosInWindow.y
-            if (localX >= 0f && localY >= 0f && localX <= size.width && localY <= size.height) {
-                val center = Offset(localX, localY)
-                val alpha = hoverCfg.hoverCursorOpacity.coerceIn(0.05f, 1f)
-                val isEraserTool = st.value.tool == Tool.ERASER || ls.eraser
-                val radiusPx = if (hoverCfg.hoverSizePreview) {
-                    if (isEraserTool) {
-                        hoverCfg.eraserSize * 0.6f * zoom.scale
-                    } else {
-                        val cfg = st.value.penConfigs[st.value.tool]
-                        (cfg?.size ?: 2.4f) * 0.6f * zoom.scale
-                    }
-                } else {
-                    9.dp.toPx()
-                }
-                // inner disc for very small previews
-                if (radiusPx > 2.5.dp.toPx()) {
-                    drawCircle(
-                        color = Color.White.copy(alpha = alpha * 0.35f),
-                        radius = radiusPx,
-                        center = center,
-                        style = Stroke(width = 1.5.dp.toPx() * 0.5f)
-                    )
-                    drawCircle(
-                        color = Color(0xFF2563EB).copy(alpha = alpha),
-                        radius = radiusPx,
-                        center = center,
-                        style = Stroke(width = 2.dp.toPx() * 0.5f)
-                    )
-                }
-                drawCircle(
-                    color = Color(0xFF2563EB).copy(alpha = alpha),
-                    radius = 3.dp.toPx() * 0.5f,
-                    center = center
-                )
-            }
-        }
+        // No in-app hover cursor: a floating dot / ring above the glass
+        // distracted writers (and forced a recomposition on every stylus
+        // event). The system stylus hover pointer is hidden as well — see
+        // MainActivity.
     }
 }
