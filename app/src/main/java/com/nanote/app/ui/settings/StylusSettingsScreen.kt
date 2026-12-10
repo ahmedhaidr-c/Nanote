@@ -380,15 +380,9 @@ fun StylusSettingsScreen(
                 HorizontalDivider()
             }
 
-            // ---- hover ----
-            SectionTitle(stringResource(R.string.stylus_hover_title))
-            SwitchRow(stringResource(R.string.stylus_hover_cursor), stylus.hoverCursor) { v -> vm.update { it.copy(hoverCursor = v) } }
-            if (stylus.hoverCursor) {
-                SwitchRow(stringResource(R.string.stylus_hover_preview), stylus.hoverSizePreview) { v -> vm.update { it.copy(hoverSizePreview = v) } }
-                LabelSlider(stringResource(R.string.stylus_hover_opacity), stylus.hoverCursorOpacity, 0.05f..1f) { v -> vm.update { it.copy(hoverCursorOpacity = v) } }
-            }
-            Text(stringResource(R.string.stylus_hover_note), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            HorizontalDivider()
+            // NOTE: the in-app hover cursor section was removed in v2.3.5 —
+            // writers found the floating dot distracting; the system stylus
+            // hover pointer is hidden at the activity level instead.
 
             // ---- eraser ----
             SectionTitle(stringResource(R.string.stylus_eraser_title))
