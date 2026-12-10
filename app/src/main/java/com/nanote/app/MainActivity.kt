@@ -61,6 +61,10 @@ class SettingsViewModel @Inject constructor(
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
 
+    // Crash / native-render-death forensics: shows a small report dialog on
+    // the launch AFTER a crash so the user can share the exact cause.
+    @Inject lateinit var diagnostics: com.nanote.app.diagnostics.CrashReporter
+
     // Apply the user-chosen app language (English / Arabic / system) before
     // anything inflates so every string resource resolves correctly.
     override fun attachBaseContext(newBase: android.content.Context) {
@@ -148,9 +152,67 @@ class MainActivity : ComponentActivity() {
                         } else if (!splashDone) {
                             com.nanote.app.ui.theme.BrandSplash(dark = dark, animate = motion, onFinished = { splashDone = true })
                         }
+                        // "The app stopped last time" — shown ONCE, after the
+                        // splash, with the captured crash summary and a share
+                        // button (the full report goes to diagnostics files).
+                        val crashReport by diagnostics.pending.collectAsState()
+                        if (crashReport != null && loaded != null && (splashDone || settings.introSeen)) {
+                            CrashReportDialog(
+                                summary = crashReport!!.summary,
+                                onShare = { shareCrashReport(crashReport!!.report) },
+                                onDismiss = { diagnostics.consume(crashReport!!) }
+                            )
+                        }
                     }
                 }
             }
         }
     }
+
+    /** Hands the captured crash report to any app the user picks (chat, mail…). */
+    private fun shareCrashReport(text: String) {
+        runCatching {
+            val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(android.content.Intent.EXTRA_SUBJECT, "NaNote crash report")
+                putExtra(android.content.Intent.EXTRA_TEXT, text)
+            }
+            startActivity(android.content.Intent.createChooser(send, null))
+        }
+    }
+}
+
+/** One-shot dialog about the previous session's crash (bilingual, no string
+ *  resources needed — diagnostics are meant to be readable everywhere). */
+@androidx.compose.runtime.Composable
+private fun CrashReportDialog(
+    summary: String,
+    onShare: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            androidx.compose.material3.Text(
+                "توقف التطبيق", // The app stopped
+                style = androidx.compose.material3.MaterialTheme.typography.titleLarge
+            )
+        },
+        text = {
+            androidx.compose.material3.Text(
+                summary,
+                style = androidx.compose.material3.MaterialTheme.typography.bodyMedium
+            )
+        },
+        confirmButton = {
+            androidx.compose.material3.TextButton(onClick = onShare) {
+                androidx.compose.material3.Text("مشاركة التقرير") // Share report
+            }
+        },
+        dismissButton = {
+            androidx.compose.material3.TextButton(onClick = onDismiss) {
+                androidx.compose.material3.Text("إغلاق") // Close
+            }
+        }
+    )
 }
