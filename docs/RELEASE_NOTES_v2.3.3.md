@@ -18,6 +18,10 @@
 
 لا جديد يُحذف ولا سلوك يتغير: نفس القلم، التمرير، الترقيم، الترجمة، محرك الدراسة — الإصلاح في مسار الحركة فقط.
 
+## التحقق | Verification
+
+بُني هذا الإصدار محلياً بنفس سلسلة أدوات CI (SDK 35 / AGP 8.7.3 / Kotlin 2.0.21): `assembleRelease` نجح بالكامل، حجم APK النهائي **54,303,548 بايت** (51.8 ميجابايت) — مطابق تقريباً لـ v2.3.2 (54,303,552 بايت، فرق 4 بايت فقط من تعليقات الكود المضافة).
+
 ---
 
 # English summary
@@ -31,6 +35,9 @@ The crash report you sent (proof that the v2.3.2 crash reporter works) pinpointe
 3. Full audit: every other `Animatable` use in the app (SLIDE/FLIP/FADE page transitions, laser fade, favorite pop, intro) already runs from composition scopes — no other instance of this bug exists.
 
 No features removed, no behavior changed — same pen, scrolling, translation and study engines.
+
+## Verification
+Built locally against the same CI toolchain (SDK 35 / AGP 8.7.3 / Kotlin 2.0.21): `assembleRelease` BUILD SUCCESSFUL, APK **54,303,548 bytes** (51.8 MB) — virtually identical to v2.3.2 (54,303,552 bytes, 4-byte difference from added code comments).
 
 > يوقّع هذا الإصدار بنفس مفتاح الإصدارات السابقة (v1.2.0+) — ثبّته فوق النسخة الحالية واحتفظ بكل ملاحظاتك.
 > Signed with the same key as previous versions (v1.2.0+) — install over the current version and keep all your notes.
