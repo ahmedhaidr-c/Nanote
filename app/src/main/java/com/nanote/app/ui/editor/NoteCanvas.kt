@@ -112,6 +112,10 @@ data class NoteCanvasCallbacks(
     val placeEnd: () -> Unit = {},
     /** Any pointer went down on the canvas (used to commit the inline text editor). */
     val onCanvasTouch: () -> Unit = {},
+    /** Heartbeat: a pointer is down and events are flowing (drawing, erasing,
+     *  lassoing, panning, pinching…). Drives the input-aware autosave — the
+     *  flush never runs while the user is actively gesturing. */
+    val onCanvasInput: () -> Unit = {},
     /** Turn pages by [delta] (±1, Int.MAX/MIN for first/last) — buttons & keyboard. */
     val onPageTurn: (Int) -> Unit = {},
     /** Text tool dragged a box (page-local left/top/width) to create a text element. */
@@ -425,6 +429,7 @@ fun NoteCanvas(
                     val down = awaitFirstDown(requireUnconsumed = false)
                     zoom.stopFling()
                     cb.value.onCanvasTouch()
+                    cb.value.onCanvasInput()
                     val s = st.value
                     lastPointerType = down.type
                     // var: a palm-first gesture hands all of these over to the
@@ -690,6 +695,8 @@ fun NoteCanvas(
                             upTime = event.changes.firstOrNull()?.uptimeMillis ?: upTime
                             break
                         }
+                        // Gesture still in progress — keep the autosave quiet.
+                        cb.value.onCanvasInput()
 
                         // ---- Stylus preemption ----
                         // The palm very often lands on the glass a moment BEFORE
