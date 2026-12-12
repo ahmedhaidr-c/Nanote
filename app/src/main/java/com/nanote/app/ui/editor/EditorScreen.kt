@@ -267,11 +267,19 @@ fun EditorScreen(
         uri?.let(vm::replaceSelectedImage)
     }
     fun launchCamera() {
-        val dir = java.io.File(context.cacheDir, "camera").apply { mkdirs() }
-        val file = java.io.File(dir, "shot_${System.currentTimeMillis()}.jpg")
-        val uri = androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file)
-        cameraUri = uri
-        runCatching { cameraPicker.launch(uri) }
+        // v2.3.8: the whole launch can fail (no camera app, FileProvider issues,
+        // security exceptions) — recover by dropping the pending URI and telling
+        // the user instead of crashing.
+        runCatching {
+            val dir = java.io.File(context.cacheDir, "camera").apply { mkdirs() }
+            val file = java.io.File(dir, "shot_${System.currentTimeMillis()}.jpg")
+            val uri = androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file)
+            cameraUri = uri
+            cameraPicker.launch(uri)
+        }.onFailure {
+            cameraUri = null
+            Toast.makeText(context, failedMsg, Toast.LENGTH_SHORT).show()
+        }
     }
 
     fun exportsDir(): File = File(context.cacheDir, "exports").apply { mkdirs() }
@@ -756,9 +764,13 @@ fun EditorScreen(
                 bitmap = cropBitmap,
                 onDismiss = { cropTarget = null; cropBitmap = null },
                 onApply = { crop ->
-                    vm.beginImageEdit()
-                    vm.updateSelectedImage { it.copy(crop = crop) }
-                    vm.endImageEdit()
+                    // v2.3.8: the selection may have changed while the dialog was
+                    // open — only apply the crop while the image is still selected.
+                    if (vm.selectedImage()?.id == target.id) {
+                        vm.beginImageEdit()
+                        vm.updateSelectedImage { it.copy(crop = crop) }
+                        vm.endImageEdit()
+                    }
                     cropTarget = null
                     cropBitmap = null
                 }
