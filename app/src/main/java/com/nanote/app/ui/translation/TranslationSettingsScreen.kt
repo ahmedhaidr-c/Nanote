@@ -40,6 +40,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
@@ -54,6 +55,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -182,7 +184,7 @@ class TranslationSettingsViewModel @Inject constructor(
     }
 
     fun exportDictionary(): String =
-        dictionary.value.joinToString("\n") { "${it.term} = ${it.translation}${if (it.note.isNotBlank()) " | ${it.note}" else ""}" }
+        dictionary.value.joinToString("\n") { "${it.term} = ${it.translation}${if (it.note.isNotBlank()) " | ${it.note}" else "}" }
 }
 
 // -----------------------------------------------------------------------------
@@ -332,27 +334,22 @@ fun TranslationSettingsScreen(
                 value = vm.apiKey(TranslationProviderId.MICROSOFT),
                 onCommit = { vm.setApiKey(TranslationProviderId.MICROSOFT, it) }
             )
-            OutlinedTextField(
+            // v2.3.8: commit-on-done instead of a DataStore write per keystroke.
+            CommitTextField(
                 value = settings.microsoftRegion,
-                onValueChange = { r -> vm.update { it.copy(microsoftRegion = r) } },
-                label = { Text(stringResource(R.string.translation_microsoft_region)) },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true
+                onCommit = { r -> vm.update { it.copy(microsoftRegion = r) } },
+                label = { Text(stringResource(R.string.translation_microsoft_region)) }
             )
-            OutlinedTextField(
+            CommitTextField(
                 value = settings.libreUrl,
-                onValueChange = { u -> vm.update { it.copy(libreUrl = u) } },
+                onCommit = { u -> vm.update { it.copy(libreUrl = u) } },
                 label = { Text(stringResource(R.string.translation_libre_url)) },
-                placeholder = { Text("https://libretranslate.com") },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true
+                placeholder = { Text("https://libretranslate.com") }
             )
-            OutlinedTextField(
+            CommitTextField(
                 value = settings.myMemoryEmail,
-                onValueChange = { e -> vm.update { it.copy(myMemoryEmail = e) } },
-                label = { Text(stringResource(R.string.translation_mymemory_email)) },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true
+                onCommit = { e -> vm.update { it.copy(myMemoryEmail = e) } },
+                label = { Text(stringResource(R.string.translation_mymemory_email)) }
             )
 
             HorizontalDivider(Modifier.padding(vertical = 10.dp))
@@ -579,7 +576,8 @@ fun DictionaryScreen(onBack: () -> Unit, vm: TranslationSettingsViewModel = hilt
             }
             HorizontalDivider()
             LazyColumn(Modifier.fillMaxSize()) {
-                items(entries, key = { it.term }) { entry ->
+                // v2.3.8: collapse case-variant duplicates and key by the lowercased term.
+                items(entries.distinctBy { it.term.lowercase() }, key = { it.term.lowercase() }) { entry ->
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
@@ -658,7 +656,7 @@ private fun LanguageDropdown(selected: String, offered: List<com.nanote.app.tran
     Box {
         AssistChip(
             onClick = { open = true },
-            label = { Text("${lang?.englishName ?: selected} — ${lang?.nativeName ?: ""}") }
+            label = { Text("${lang?.englishName ?: selected} — ${lang?.nativeName ?: "}") }
         )
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             offered.forEach { l ->
@@ -666,6 +664,32 @@ private fun LanguageDropdown(selected: String, offered: List<com.nanote.app.tran
             }
         }
     }
+}
+
+/**
+ * v2.3.8: single-line field that only commits when the user is done — the
+ * IME done action or leaving the field — so typing does not persist every
+ * keystroke.
+ */
+@Composable
+private fun CommitTextField(
+    value: String,
+    onCommit: (String) -> Unit,
+    label: @Composable () -> Unit,
+    placeholder: (@Composable () -> Unit)? = null
+) {
+    var text by remember(value) { mutableStateOf(value) }
+    OutlinedTextField(
+        value = text,
+        onValueChange = { text = it },
+        label = label,
+        placeholder = placeholder,
+        singleLine = true,
+        keyboardActions = KeyboardActions(onDone = { if (text != value) onCommit(text) }),
+        modifier = Modifier
+            .fillMaxWidth()
+            .onFocusChanged { f -> if (!f.isFocused && text != value) onCommit(text) }
+    )
 }
 
 @Composable
