@@ -158,13 +158,13 @@ val applyV238AuditPatches = tasks.register("applyV238AuditPatches") {
         val patchesDir = rootProject.file("patches")
         if (!patchesDir.isDirectory) return@doLast
         patchesDir.listFiles { f -> f.extension == "patch" }?.forEach { p ->
-            val check = ProcessBuilder("git", "apply", "--check", p.absolutePath)
+            val check = ProcessBuilder("git", "apply", "--check", "--unidiff-zero", p.absolutePath)
                 .directory(rootProject.file("."))
                 .redirectErrorStream(true)
                 .start()
             val applies = check.waitFor() == 0
             if (applies) {
-                val apply = ProcessBuilder("git", "apply", p.absolutePath)
+                val apply = ProcessBuilder("git", "apply", "--unidiff-zero", p.absolutePath)
                     .directory(rootProject.file("."))
                     .redirectErrorStream(true)
                     .start()
