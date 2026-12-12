@@ -10,6 +10,7 @@ import com.nanote.app.data.db.GlobalCounts
 import com.nanote.app.data.db.NotebookEntity
 import com.nanote.app.data.db.StudyCardEntity
 import com.nanote.app.data.db.StudyDeckEntity
+import com.nanote.app.util.runCatchingCancellable
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Job
@@ -21,10 +22,10 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
@@ -203,8 +204,7 @@ class GenerateViewModel @Inject constructor(
                 phase = if (it.analysis != null) GeneratePhase.ANALYZED else GeneratePhase.SOURCE
             )
         }
-        // Drop the cached local copy of an imported PDF (no longer needed).
-        _state.value.extracted?.file?.takeIf { it.absolutePath.contains("study_") }?.delete()
+        // Drop the cached local copy of an imported PDF (no longer needed).\n        _state.value.extracted?.file?.takeIf { it.absolutePath.contains("study_") }?.delete()
     }
 
     /** Phase 1: extract + clean + analyze (background, cancellable, progress). */
@@ -215,20 +215,24 @@ class GenerateViewModel @Inject constructor(
         _state.update { it.copy(busy = true, error = null, progressPercent = 0, phase = GeneratePhase.ANALYZING, scannedDetected = false) }
         job = viewModelScope.launch {
             try {
-                val doc = withContext(Dispatchers.IO) {
+                val base = withContext(Dispatchers.IO) {
                     extractDoc(s) ?: throw IllegalStateException("EMPTY")
                 }
-                if (doc.isScanned && s.useOcr && doc.sourceKind == SourceKind.PDF) {
+                // v2.3.8: audit fix — the OCR result used to be discarded, so
+                // a scanned PDF was analyzed from its (mostly empty) raw text.
+                // Use the OCR'd document when OCR succeeds, keep the raw one
+                // when it does not, and report the scanned flag below from
+                // whichever document is actually analyzed.
+                val doc = if (base.isScanned && s.useOcr && base.sourceKind == SourceKind.PDF) {
                     _state.update { it.copy(progressPercent = 10) }
-                    ocrDoc(doc)
+                    ocrDoc(base) ?: base
                 } else {
-                    _state.update { it.copy(scannedDetected = doc.isScanned) }
+                    base
                 }
+                _state.update { it.copy(scannedDetected = doc.isScanned) }
                 val text = doc.pages.sumOf { it.second.length }
                 if (text < 60) {
-                    _state.update {
-                        it.copy(busy = false, phase = GeneratePhase.SOURCE, error = "NO_TEXT")
-                    }
+                    _state.update { it.copy(busy = false, phase = GeneratePhase.SOURCE, error = "NO_TEXT") }
                     return@launch
                 }
                 _state.update { it.copy(progressPercent = 25) }
@@ -361,7 +365,7 @@ class GenerateViewModel @Inject constructor(
 
     private suspend fun verifyQuestions(list: List<GeneratedQuestion>): List<GeneratedQuestion> {
         if (list.isEmpty()) return list
-        if (!runCatching { online.isReachable() }.getOrDefault(false)) {
+        if (!runCatchingCancellable { online.isReachable() }.getOrDefault(false)) { // v2.3.8: cancellation-safe (was runCatching)
             // Dual-mode spec: with no connection, fall back to the fully
             // offline engine — generation is never blocked.
             _state.update { it.copy(onlineFallback = true) }
@@ -373,7 +377,7 @@ class GenerateViewModel @Inject constructor(
             if (i >= capped) q
             else {
                 _state.update { st -> st.copy(progressPercent = (i + 1) * 100 / capped) }
-                val v = runCatching { online.verify(q.fact.statement, q.fact.concept) }.getOrNull()
+                val v = runCatchingCancellable { online.verify(q.fact.statement, q.fact.concept) }.getOrNull()
                 if (v != null) q.copy(verification = v) else q
             }
         }
@@ -381,7 +385,7 @@ class GenerateViewModel @Inject constructor(
 
     private suspend fun verifyCards(list: List<GeneratedCard>): List<GeneratedCard> {
         if (list.isEmpty()) return list
-        if (!runCatching { online.isReachable() }.getOrDefault(false)) {
+        if (!runCatchingCancellable { online.isReachable() }.getOrDefault(false)) { // v2.3.8: cancellation-safe (was runCatching)
             _state.update { it.copy(onlineFallback = true) }
             return list
         }
@@ -391,7 +395,7 @@ class GenerateViewModel @Inject constructor(
             if (i >= capped) c
             else {
                 _state.update { st -> st.copy(progressPercent = (i + 1) * 100 / capped) }
-                val v = runCatching { online.verify(c.fact.statement, c.fact.concept) }.getOrNull()
+                val v = runCatchingCancellable { online.verify(c.fact.statement, c.fact.concept) }.getOrNull()
                 if (v != null) c.copy(verification = v) else c
             }
         }
@@ -437,6 +441,8 @@ class GenerateViewModel @Inject constructor(
 
     fun reset() {
         job?.cancel()
+        // v2.3.8: drop the cached study_ import too (was only done in cancel).
+        _state.value.extracted?.file?.takeIf { it.absolutePath.contains("study_") }?.delete()
         _state.update {
             GenerateUiState(
                 notes = it.notes, pdfs = it.pdfs,
@@ -449,6 +455,8 @@ class GenerateViewModel @Inject constructor(
 
     fun backToSource() {
         job?.cancel()
+        // v2.3.8: drop the cached study_ import too (was only done in cancel).
+        _state.value.extracted?.file?.takeIf { it.absolutePath.contains("study_") }?.delete()
         _state.update { it.copy(phase = GeneratePhase.SOURCE, analysis = null, extracted = null, questions = emptyList(), cards = emptyList(), error = null) }
     }
 
@@ -494,9 +502,11 @@ class GenerateViewModel @Inject constructor(
         }
     }
 
-    private inline fun MutableStateFlow<GenerateUiState>.update(block: (GenerateUiState) -> GenerateUiState) {
-        value = block(value)
-    }
+    // v2.3.8: the hand-rolled MutableStateFlow.update extension that used to
+    // live at the bottom of this class was removed in favour of the standard
+    // kotlinx.coroutines.flow.update — an atomic compareAndSet loop, so a
+    // background progress update can no longer be lost to a concurrent
+    // setter racing the same state snapshot.
 }
 
 // ======================================================================
@@ -555,7 +565,9 @@ class BrowseDeckViewModel @Inject constructor(
 
     val deck: StateFlow<StudyDeckEntity?> = deckId
         .flatMapLatest { id ->
-            if (id > 0) flow { emit(repo.deck(id)) } else flowOf<StudyDeckEntity?>(null)
+            // v2.3.8: observe the row reactively — the old one-shot
+            // repo.deck() kept the stale title after an in-place rename.
+            if (id > 0) repo.observeDeck(id) else flowOf<StudyDeckEntity?>(null)
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
