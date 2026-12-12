@@ -35,8 +35,11 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SnapshotStateList
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,7 +74,12 @@ fun StylusTestScreen(onBack: () -> Unit) {
                     IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, null) }
                 },
                 actions = {
-                    IconButton(onClick = { StylusInputMonitor.resetObservations() }) {
+                    // v2.3.8: reset also clears the event log and diagnostics buffer.
+                    IconButton(onClick = {
+                        StylusInputMonitor.resetObservations()
+                        logLines.clear()
+                        InputEventLogger.clear()
+                    }) {
                         Icon(Icons.Rounded.Refresh, stringResource(R.string.stylus_test_reset))
                     }
                 }
@@ -142,7 +150,8 @@ fun StylusTestScreen(onBack: () -> Unit) {
 
             // ---- compatibility report ----
             Text(stringResource(R.string.stylus_test_report), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
-            val devices = StylusCapabilities.detectStyli()
+            // v2.3.8: scan the digitizer once — the device list cannot change while the screen is open.
+            val devices = remember { StylusCapabilities.detectStyli() }
             val activeDevice = devices.firstOrNull { it.deviceId == live.deviceId } ?: devices.firstOrNull()
             StylusCapabilities.report(activeDevice, observations).forEach { row ->
                 val (label, color) = capabilityStatusLabel(row.status)
@@ -283,11 +292,12 @@ fun StylusTestScreen(onBack: () -> Unit) {
 }
 
 @Composable
-private fun rememberLogLines(): List<String> {
+private fun rememberLogLines(): SnapshotStateList<String> {
     // remember: without it a brand-new list is created on every recomposition
     // while the LaunchedEffect keeps appending to the original orphaned one —
     // the log would never display anything.
-    val lines = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateListOf<String>() }
+    // v2.3.8: return the SnapshotStateList itself so callers can clear() it.
+    val lines = remember { mutableStateListOf<String>() }
     androidx.compose.runtime.LaunchedEffect(Unit) {
         StylusInputMonitor.eventLog.collect { msg ->
             lines.add(msg)
