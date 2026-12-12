@@ -1,1 +1,1 @@
-write permission probe — safe to delete
+write probe v2.3.8 — verifying permissions
