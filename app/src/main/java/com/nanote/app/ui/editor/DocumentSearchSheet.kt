@@ -13,7 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -58,8 +58,13 @@ fun DocumentSearchSheet(
     var query by remember { mutableStateOf("") }
     var results by remember { mutableStateOf<List<SearchHit>>(emptyList()) }
     var done by remember { mutableStateOf(true) }
+    // v2.3.8: request generation — a fast typist fires several searches before
+    // the first one returns; without the guard an older, slower response could
+    // overwrite the newest results ("search results flashed back").
+    val reqGen = remember { java.util.concurrent.atomic.AtomicInteger(0) }
 
     LaunchedEffect(query) {
+        val gen = reqGen.incrementAndGet()
         val q = query.trim()
         if (q.length < 2) {
             results = emptyList()
@@ -67,6 +72,7 @@ fun DocumentSearchSheet(
         } else {
             done = false
             onSearch(q) { r, finished ->
+                if (reqGen.get() != gen) return@onSearch
                 results = r
                 done = finished
             }
@@ -128,7 +134,10 @@ fun DocumentSearchSheet(
                         .fillMaxWidth()
                         .height(320.dp)
                 ) {
-                    items(results, key = { "${it.pageId}#${it.snippet}#${it.wordIndex}" }) { hit ->
+                    // v2.3.8: keys must be unique — two identical words on one page
+                    // (or the same snippet twice) produced duplicate keys and crashed
+                    // the LazyColumn. The index plus the text element makes it unique.
+                    itemsIndexed(results, key = { i, hit -> "${i}#${hit.pageId}#${hit.textElementId}#${hit.wordIndex}#${hit.snippet}" }) { _, hit ->
                         Surface(
                             color = MaterialTheme.colorScheme.surface,
                             shape = RoundedCornerShape(12.dp),

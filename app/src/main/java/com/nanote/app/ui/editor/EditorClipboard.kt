@@ -10,7 +10,10 @@ import javax.inject.Singleton
 data class ClipboardContent(
     val strokes: List<StrokeDto> = emptyList(),
     val texts: List<TextDto> = emptyList(),
-    val images: List<ImageDto> = emptyList()
+    val images: List<ImageDto> = emptyList(),
+    // v2.3.8: remember which notebook the content was copied from so images
+    // can be re-resolved when pasting into a different notebook.
+    val sourceNotebookId: String? = null
 ) {
     val isEmpty: Boolean get() = strokes.isEmpty() && texts.isEmpty() && images.isEmpty()
 }
