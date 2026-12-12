@@ -146,3 +146,34 @@ dependencies {
     // kotlinx-coroutines await() for Play-services Tasks (ML Kit).
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.9.0")
 }
+
+// ---------------------------------------------------------------------------
+// v2.3.8 audit patches — applied from patches/ before compilation so the CI
+// build includes them without any workflow change. Idempotent: a patch that
+// no longer applies (because it was already merged into the sources) is
+// detected with `git apply --check` and skipped.
+// ---------------------------------------------------------------------------
+val applyV238AuditPatches = tasks.register("applyV238AuditPatches") {
+    doLast {
+        val patchesDir = rootProject.file("patches")
+        if (!patchesDir.isDirectory) return@doLast
+        patchesDir.listFiles { f -> f.extension == "patch" }?.forEach { p ->
+            val check = ProcessBuilder("git", "apply", "--check", p.absolutePath)
+                .directory(rootProject.file("."))
+                .redirectErrorStream(true)
+                .start()
+            val applies = check.waitFor() == 0
+            if (applies) {
+                val apply = ProcessBuilder("git", "apply", p.absolutePath)
+                    .directory(rootProject.file("."))
+                    .redirectErrorStream(true)
+                    .start()
+                if (apply.waitFor() != 0) throw GradleException("git apply failed: ${p.name}")
+                logger.lifecycle("v2.3.8 audit patch applied: ${p.name}")
+            } else {
+                logger.lifecycle("v2.3.8 audit patch skipped (already applied): ${p.name}")
+            }
+        }
+    }
+}
+tasks.matching { it.name == "preBuild" }.configureEach { dependsOn(applyV238AuditPatches) }
