@@ -7,7 +7,7 @@ import android.graphics.Canvas as AndroidCanvas
 import android.graphics.RectF
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -285,16 +285,25 @@ fun PagesPopupDialog(
                                                 ?: dragTarget
                                         }
                                     }
-                                    .clickable {
-                                        when {
-                                            reorderMode -> Unit
-                                            selectionMode -> selected = if (isSelected) selected - index else selected + index
-                                            else -> {
-                                                onJumpToPage(index)
-                                                onDismiss()
+                                    .combinedClickable(
+                                        onClick = {
+                                            when {
+                                                reorderMode -> Unit
+                                                selectionMode -> selected = if (isSelected) selected - index else selected + index
+                                                else -> {
+                                                    onJumpToPage(index)
+                                                    onDismiss()
+                                                }
                                             }
+                                        },
+                                        // v2.3.8: long-press a page to jump straight into
+                                        // multi-select from the grid (with haptic tick).
+                                        onLongClick = {
+                                            if (reorderMode) return@combinedClickable
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            selected = selected + index
                                         }
-                                    }
+                                    )
                             )
                             // page number badge / selection check
                             Surface(
