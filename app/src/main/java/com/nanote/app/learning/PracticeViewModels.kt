@@ -66,7 +66,16 @@ class PracticeViewModel @Inject constructor(
         viewModelScope.launch {
             val deck = withContext(Dispatchers.IO) { repo.deck(deckId) }
             val accuracy = withContext(Dispatchers.IO) { repo.deckAccuracy(deckId) }
-            _state.value = PracticeUiState(deck = deck, deckAccuracy = accuracy)
+            // v2.3.8: keep an in-progress session when the same deck is reloaded
+            // (e.g. re-entering Practice) instead of wiping the queue/answers.
+            _state.value =
+                if (_state.value.deck?.id == deckId &&
+                    (_state.value.queue.isNotEmpty() || _state.value.answers.isNotEmpty())
+                ) {
+                    _state.value.copy(deck = deck, deckAccuracy = accuracy)
+                } else {
+                    PracticeUiState(deck = deck, deckAccuracy = accuracy)
+                }
         }
     }
 
@@ -213,7 +222,13 @@ class FlashcardReviewViewModel @Inject constructor(
     fun load(deckId: Long) {
         viewModelScope.launch {
             val deck = withContext(Dispatchers.IO) { repo.deck(deckId) }
-            _state.value = FlashcardUiState(deck = deck)
+            // v2.3.8: keep the in-progress review session when the same deck reloads.
+            _state.value =
+                if (_state.value.deck?.id == deckId && _state.value.queue.isNotEmpty()) {
+                    _state.value.copy(deck = deck)
+                } else {
+                    FlashcardUiState(deck = deck)
+                }
         }
     }
 
@@ -228,21 +243,32 @@ class FlashcardReviewViewModel @Inject constructor(
 
     fun flip() = update { it.copy(showingBack = !it.showingBack) }
 
+    // v2.3.8: re-entrancy guard — while a review write is still in flight, extra
+    // taps on the grade buttons must be ignored (a double-tap used to advance
+    // and record the same card twice).
+    @Volatile private var gradingInFlight = false
+
     fun grade(g: LearningScheduler.Grade) {
         val s = _state.value
         val card = s.current ?: return
+        if (gradingInFlight) return
+        gradingInFlight = true
         viewModelScope.launch {
-            withContext(Dispatchers.IO) { repo.reviewFlashcard(card, g) }
-            val idx = s.index + 1
-            update {
-                it.copy(
-                    index = idx,
-                    showingBack = false,
-                    finished = idx >= it.queue.size,
-                    reviewedCount = s.reviewedCount + 1,
-                    againCount = s.againCount + if (g == LearningScheduler.Grade.AGAIN) 1 else 0,
-                    goodCount = s.goodCount + if (g >= LearningScheduler.Grade.GOOD) 1 else 0
-                )
+            try {
+                withContext(Dispatchers.IO) { repo.reviewFlashcard(card, g) }
+                val idx = s.index + 1
+                update {
+                    it.copy(
+                        index = idx,
+                        showingBack = false,
+                        finished = idx >= it.queue.size,
+                        reviewedCount = s.reviewedCount + 1,
+                        againCount = s.againCount + if (g == LearningScheduler.Grade.AGAIN) 1 else 0,
+                        goodCount = s.goodCount + if (g >= LearningScheduler.Grade.GOOD) 1 else 0
+                    )
+                }
+            } finally {
+                gradingInFlight = false
             }
             refreshPreviews()
         }

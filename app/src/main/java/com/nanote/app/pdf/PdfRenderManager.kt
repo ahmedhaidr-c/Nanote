@@ -108,29 +108,36 @@ class PdfRenderManager @Inject constructor(
      * all — there is nothing to pre-open for the fallback path.
      */
     suspend fun open(file: File) {
-        if (isUnsafe(file)) return
-        mutex.withLock {
-            diagnostics.markRenderStart(file, -1, "open")
-            try {
-                runCatching { ensureOpenLocked(file) }
-            } finally {
-                diagnostics.markRenderEnd()
+        // v2.3.8: hop to IO before taking the lock — open() is often called
+        // from the main thread and the renderer open does disk/native work.
+        withContext(Dispatchers.IO) {
+            if (isUnsafe(file)) return@withContext
+            mutex.withLock {
+                diagnostics.markRenderStart(file, -1, "open")
+                try {
+                    runCatching { ensureOpenLocked(file) }
+                } finally {
+                    diagnostics.markRenderEnd()
+                }
             }
         }
     }
 
     /**
-     * Closes the renderer — WITHOUT EVER WAITING. The editor's onCleared runs
-     * this synchronously on the MAIN thread; behind up to 8 queued renders the
-     * old blocking close() froze the main thread for seconds → ANR → the
-     * system killed the app right after the user left a document. If a render
-     * is in flight we simply skip: the next open() rebinds the renderer, and
-     * onTrimMemory closes it in the background when the app hides.
+     * Closes the renderer — WITHOUT EVER BLOCKING ON A BUSY RENDER. The
+     * editor's onCleared runs this on the MAIN thread; behind up to 8 queued
+     * renders the old blocking close() froze the main thread for seconds →
+     * ANR → the system killed the app right after the user left a document.
+     * If a render is in flight we simply skip: the next open() rebinds the
+     * renderer, and onTrimMemory closes it in the background when the app hides.
      */
     suspend fun close() {
         if (!mutex.tryLock()) return
         try {
-            closeLocked()
+            // v2.3.8: do the actual close off the main thread — closing the
+            // renderer/pfd is blocking native work and onCleared still calls
+            // this from Main.
+            withContext(Dispatchers.IO) { closeLocked() }
         } finally {
             mutex.unlock()
         }
@@ -229,11 +236,19 @@ class PdfRenderManager @Inject constructor(
                 // Safety net for every caller: shrink the scale until the
                 // ALLOCATED area fits the device budget, whatever the page's
                 // declared size or the requested width.
-                val aspect = (pageH.toFloat() / pageW).coerceIn(0.2f, 8f)
+                // v2.3.8: only guard against division by zero — the old
+                // [0.2, 8] clamp silently mis-sized exotic page geometries;
+                // the hard area ceiling below is the real bound.
+                val aspect = (pageH.toFloat() / pageW).coerceAtLeast(0.001f)
                 val maxWByArea = sqrt(maxAreaPx / aspect).toInt().coerceAtLeast(320)
                 val scale = targetWidthPx.coerceAtMost(maxWByArea).toFloat() / pageW
                 val w = (pageW * scale).toInt().coerceAtLeast(1)
-                val h = (pageH * scale).toInt().coerceAtLeast(1)
+                var h = (pageH * scale).toInt().coerceAtLeast(1)
+                // v2.3.8: hard ceiling — never allocate more than maxAreaPx
+                // pixels no matter what the declared page geometry is.
+                if (w.toLong() * h.toLong() > maxAreaPx) {
+                    h = (maxAreaPx / w.coerceAtLeast(1)).coerceAtLeast(1)
+                }
                 val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
                 try {
                     bmp.eraseColor(Color.WHITE)
@@ -281,7 +296,8 @@ class PdfRenderManager @Inject constructor(
                 val box = doc.getPage(index).cropBox
                 val wPt = box.width.coerceIn(1f, 20000f)
                 val hPt = box.height.coerceIn(1f, 20000f)
-                val aspect = (hPt / wPt).coerceIn(0.2f, 8f)
+                // v2.3.8: only guard against division by zero (see renderPlatformLocked).
+                val aspect = (hPt / wPt).coerceAtLeast(0.001f)
                 val maxWByArea = sqrt(maxAreaPx / aspect).toInt().coerceAtLeast(320)
                 val targetW = targetWidthPx.coerceIn(320, maxWByArea)
                 val scale = (targetW / wPt).coerceIn(0.05f, 8f)
