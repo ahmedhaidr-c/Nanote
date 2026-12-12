@@ -51,6 +51,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -87,7 +88,10 @@ fun TranslationPopupHost(
         // Draggable + (tablet) resizable window state.
         var offsetX by remember { mutableStateOf(0f) }
         var offsetY by remember { mutableStateOf(0f) }
-        val wide = LocalConfiguration.current.screenWidthDp >= 600
+        // v2.3.8: keep configuration + density so the drag can be clamped to the screen.
+        val config = LocalConfiguration.current
+        val density = LocalDensity.current
+        val wide = config.screenWidthDp >= 600
         var widthDp by remember { mutableStateOf(if (wide) 420f else 340f) }
         var heightDp by remember { mutableStateOf(if (wide) 380f else 320f) }
 
@@ -127,8 +131,12 @@ fun TranslationPopupHost(
                                 .pointerInput(Unit) {
                                     detectDragGestures { change, drag ->
                                         change.consume()
-                                        offsetX += drag.x
-                                        offsetY += drag.y
+                                        // v2.3.8: clamp the drag to the screen so the popup can never
+                                        // be moved out of reach (top limited to 120dp).
+                                        val maxX = config.screenWidthDp * density.density - 80f
+                                        val maxY = config.screenHeightDp * density.density - 80f
+                                        offsetX = (offsetX + drag.x).coerceIn(-maxX, maxX)
+                                        offsetY = (offsetY + drag.y).coerceIn(-maxY, density.density * 120f)
                                     }
                                 }
                         ) {
@@ -379,7 +387,7 @@ private fun LanguageChip(
             ) {
                 Text(
                     if (tag == "auto") stringResource(R.string.translation_auto)
-                    else "${Languages.nameOf(tag)}${if (Languages.isRtl(tag)) " • RTL" else ""}",
+                    else "${Languages.nameOf(tag)}${if (Languages.isRtl(tag)) " • RTL" else "}",
                     style = MaterialTheme.typography.labelMedium,
                     maxLines = 1,
                     textAlign = TextAlign.Center,

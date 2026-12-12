@@ -13,6 +13,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -92,8 +93,9 @@ class LibraryViewModel @Inject constructor(
         repo.observeDeleted(),
         repo.observeFolders(),
         combine(query, filter, folderId, sort) { q, f, fid, s -> Quad(q, f, fid, s) }.combine(kind) { q4, k -> q4 to k }.combine(ascending) { qk, asc -> Filters(qk.first.q, qk.first.f, qk.first.fid, qk.first.s, qk.second, asc) },
-        combine(importing, exporting) { i, e -> i to e }
-    ) { notebooks, deleted, folders, f, (imp, exp) ->
+        // v2.3.8: recentSearches is now part of the reactive combine (was read imperatively before).
+        combine(importing, exporting, recentSearches) { i, e, rs -> Triple(i, e, rs) }
+    ) { notebooks, deleted, folders, f, (imp, exp, rs) ->
         var list = notebooks.asSequence()
         if (f.filter == LibraryFilter.FAVORITES) list = list.filter { it.favorite }
         if (f.folderId != null) list = list.filter { it.folderId == f.folderId }
@@ -124,7 +126,7 @@ class LibraryViewModel @Inject constructor(
             query = f.query,
             filter = f.filter,
             kind = f.kind,
-            recentSearches = recentSearches.value,
+            recentSearches = rs,
             folderId = f.folderId,
             sort = f.sort,
             loading = false,
@@ -140,7 +142,13 @@ class LibraryViewModel @Inject constructor(
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), LibraryUiState())
 
+    /** Updates the query as the user types; does NOT record a recent search (see [submitQuery]). */
     fun setQuery(q: String) {
+        query.value = q
+    }
+
+    /** v2.3.8: commits a query — records it in the recent searches of this session. */
+    fun submitQuery(q: String) {
         query.value = q
         if (q.isNotBlank()) {
             recentSearches.value = (listOf(q.trim()) + recentSearches.value.filter { it != q.trim() }).take(6)
@@ -187,10 +195,11 @@ class LibraryViewModel @Inject constructor(
     private var prefsRestored = false
 
     /** Creates a folder inside the folder being browsed (null = top level). */
-    fun createFolder(name: String) = viewModelScope.launch { repo.createFolder(name, folderId.value) }
-    fun renameFolder(id: String, name: String) = viewModelScope.launch { repo.renameFolder(id, name) }
-    fun setFolderColor(id: String, colorIndex: Int) = viewModelScope.launch { repo.setFolderColor(id, colorIndex) }
-    fun deleteFolder(id: String) = viewModelScope.launch { repo.deleteFolder(id) }
+    // v2.3.8: wrap every repo mutation in runCatching so a failed write cannot crash the app.
+    fun createFolder(name: String) = viewModelScope.launch { runCatching { repo.createFolder(name, folderId.value) } }
+    fun renameFolder(id: String, name: String) = viewModelScope.launch { runCatching { repo.renameFolder(id, name) } }
+    fun setFolderColor(id: String, colorIndex: Int) = viewModelScope.launch { runCatching { repo.setFolderColor(id, colorIndex) } }
+    fun deleteFolder(id: String) = viewModelScope.launch { runCatching { repo.deleteFolder(id) } }
 
     /** Creates a notebook; a null folder means "the folder being browsed". */
     fun createNotebook(
@@ -221,26 +230,57 @@ class LibraryViewModel @Inject constructor(
         }
 
     /** Moves the notebook to the bin (recoverable). */
-    fun deleteNotebook(id: String) = viewModelScope.launch { repo.deleteNotebook(id) }
+    fun deleteNotebook(id: String) = viewModelScope.launch { runCatching { repo.deleteNotebook(id) } }
 
-    fun restoreNotebook(id: String) = viewModelScope.launch { repo.restoreNotebook(id) }
+    fun restoreNotebook(id: String) = viewModelScope.launch { runCatching { repo.restoreNotebook(id) } }
 
-    fun purgeNotebook(id: String) = viewModelScope.launch { repo.purgeNotebook(id) }
+    fun purgeNotebook(id: String) = viewModelScope.launch { runCatching { repo.purgeNotebook(id) } }
 
-    fun emptyBin() = viewModelScope.launch { repo.emptyBin() }
+    fun emptyBin() = viewModelScope.launch { runCatching { repo.emptyBin() } }
     fun renameNotebook(id: String, title: String) = viewModelScope.launch {
-        repo.renameNotebook(id, title)
+        runCatching { repo.renameNotebook(id, title) }
     }
 
     fun setFavorite(id: String, fav: Boolean) = viewModelScope.launch {
-        repo.setFavorite(id, fav)
+        runCatching { repo.setFavorite(id, fav) }
     }
 
     fun moveToFolder(id: String, folderId: String?) = viewModelScope.launch {
-        repo.moveToFolder(id, folderId)
+        runCatching { repo.moveToFolder(id, folderId) }
     }
 
-    fun duplicate(id: String) = viewModelScope.launch { repo.duplicateNotebook(id) }
+    fun duplicate(id: String) = viewModelScope.launch { runCatching { repo.duplicateNotebook(id) } }
+
+    // ---- v2.3.8: batch export state -------------------------------------
+    /** Total number of notebooks in the running batch export. */
+    private var batchTotal = 0
+    /** Finished exports so far in the running batch. */
+    private var batchDone = 0
+    /** Files produced by the running batch. */
+    private val batchFiles = mutableListOf<File>()
+    private val _batchReady = MutableStateFlow<List<File>>(emptyList())
+    /** Non-empty once every export of a batch finished; UI shares and consumes it. */
+    val batchReady: StateFlow<List<File>> = _batchReady.asStateFlow()
+
+    /** Clears the one-shot batch result after the share sheet was opened. */
+    fun consumeBatch() {
+        _batchReady.value = emptyList()
+    }
+
+    /** Exports many notebooks and publishes the finished files via [batchReady]. */
+    fun exportMany(notebooks: List<NotebookEntity>, outDir: File) {
+        batchFiles.clear()
+        batchTotal = notebooks.size
+        batchDone = 0
+        notebooks.forEach { nb ->
+            exportPdf(nb, outDir) { file ->
+                file?.let { batchFiles.add(it) }
+                if (++batchDone >= batchTotal && batchTotal > 0) {
+                    _batchReady.value = batchFiles.toList()
+                }
+            }
+        }
+    }
 
     /** Exports the notebook as a real PDF (pages + ink) for sharing. */
     fun exportPdf(nb: NotebookEntity, outDir: File, onReady: (File?) -> Unit) =
