@@ -101,7 +101,11 @@ object LearningScheduler {
         else -> Mastery.LEARNING
     }
 
-    fun isDue(state: Sm2State, now: Long): Boolean = state.dueAt <= now && state.repetitions > 0 || state.repetitions == 0
+    // v2.3.8: drop the repetitions == 0 special case — it made lapsed cards
+    // (AGAIN resets repetitions to 0 but schedules them +10 min) instantly due
+    // again. A card is due exactly when dueAt has passed (new cards have
+    // dueAt == 0 and stay due as before).
+    fun isDue(state: Sm2State, now: Long): Boolean = state.dueAt <= now
 
     /** Retention statistics over a set of states. */
     data class Stats(

@@ -125,6 +125,10 @@ class StudyRepository @Inject constructor(
 
     suspend fun renameDeck(id: Long, title: String) = deckDao.rename(id, title)
 
+    /** v2.3.8: live row for a single deck — the browse screen observes it so
+     *  an in-place rename is reflected immediately (was a one-shot read). */
+    fun observeDeck(id: Long): Flow<StudyDeckEntity?> = deckDao.observeById(id)
+
     suspend fun deleteDeck(id: Long) = deckDao.delete(id)
 
     // ---- practice ----
@@ -142,31 +146,34 @@ class StudyRepository @Inject constructor(
         correct: Boolean,
         timeMs: Long
     ) {
-        attemptDao.insert(
-            StudyAttemptEntity(
-                cardId = card.id,
-                deckId = card.deckId,
-                sessionId = sessionId,
-                selectedIndex = selectedIndex,
-                correct = correct,
-                timeMs = timeMs
-            )
-        )
-        if (correct) {
-            val state = LearningScheduler.Sm2State(
-                card.ease, card.intervalDays, card.repetitions, card.lapses,
-                card.timesSeen, card.timesCorrect, card.lastReviewAt, card.dueAt
-            )
-            val next = LearningScheduler.next(state, LearningScheduler.Grade.GOOD, System.currentTimeMillis())
-            cardDao.update(
-                card.copy(
-                    timesSeen = next.timesSeen, timesCorrect = next.timesCorrect,
-                    dueAt = next.dueAt, lastReviewAt = next.lastReviewAt,
-                    ease = next.ease, intervalDays = next.intervalDays, repetitions = next.repetitions
+        // v2.3.8: attempt insert + SM-2 update must be atomic (one transaction).
+        db.withTransaction {
+            attemptDao.insert(
+                StudyAttemptEntity(
+                    cardId = card.id,
+                    deckId = card.deckId,
+                    sessionId = sessionId,
+                    selectedIndex = selectedIndex,
+                    correct = correct,
+                    timeMs = timeMs
                 )
             )
-        } else {
-            cardDao.update(card.copy(timesSeen = card.timesSeen + 1))
+            if (correct) {
+                val state = LearningScheduler.Sm2State(
+                    card.ease, card.intervalDays, card.repetitions, card.lapses,
+                    card.timesSeen, card.timesCorrect, card.lastReviewAt, card.dueAt
+                )
+                val next = LearningScheduler.next(state, LearningScheduler.Grade.GOOD, System.currentTimeMillis())
+                cardDao.update(
+                    card.copy(
+                        timesSeen = next.timesSeen, timesCorrect = next.timesCorrect,
+                        dueAt = next.dueAt, lastReviewAt = next.lastReviewAt,
+                        ease = next.ease, intervalDays = next.intervalDays, repetitions = next.repetitions
+                    )
+                )
+            } else {
+                cardDao.update(card.copy(timesSeen = card.timesSeen + 1))
+            }
         }
     }
 

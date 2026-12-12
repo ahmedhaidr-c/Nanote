@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import androidx.core.content.FileProvider
 import java.io.File
+import kotlin.coroutines.cancellation.CancellationException
 
 object ShareUtils {
     fun shareFile(context: Context, file: File, mime: String) {
@@ -82,4 +83,18 @@ object InkPalette {
         0xFFA7F3D0, // light green
         0xFF93C5FD  // blue
     )
+}
+
+/**
+ * v2.3.8: cancellation-safe runCatching — rethrows CancellationException so
+ * structured cancellation is never swallowed as an ordinary failure (plain
+ * runCatching also caught the wrong Throwable class). Suspend calls are
+ * allowed inside [block] because this is an inline function.
+ */
+inline fun <T> runCatchingCancellable(block: () -> T): Result<T> = try {
+    Result.success(block())
+} catch (e: CancellationException) {
+    throw e
+} catch (e: Exception) {
+    Result.failure(e)
 }
