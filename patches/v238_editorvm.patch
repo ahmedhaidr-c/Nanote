@@ -1,0 +1,176 @@
+diff --git a/app/src/main/java/com/nanote/app/ui/editor/EditorViewModel.kt b/app/src/main/java/com/nanote/app/ui/editor/EditorViewModel.kt
+index e332bb4..f3199bf 100644
+--- a/app/src/main/java/com/nanote/app/ui/editor/EditorViewModel.kt
++++ b/app/src/main/java/com/nanote/app/ui/editor/EditorViewModel.kt
+@@ -1393,7 +1393,10 @@ class EditorViewModel @Inject constructor(
+             ClipboardContent(
+                 strokes = content.strokes.filter { it.id in sel },
+                 texts = content.texts.filter { it.id in sel },
+-                images = content.images.filter { it.id in sel }
++                images = content.images.filter { it.id in sel },
++                // v2.3.8: record the notebook the images live in — image paths are
++                // notebook-relative, so pasting into another notebook needs to know this.
++                sourceNotebookId = notebookId
+             )
+         )
+         _state.update { it.copy(hasClipboard = true) }
+@@ -1410,15 +1413,27 @@ class EditorViewModel @Inject constructor(
+         val clip = clipboard.content
+         if (clip.isEmpty) return
+         val target = pageId ?: _state.value.selectedPageId ?: pageInView() ?: return
+-        val sel = (clip.strokes.map { it.id } + clip.texts.map { it.id } + clip.images.map { it.id }).toSet()
+-        val (strokes, texts, images) = rebind(
+-            PageContentDto(strokes = clip.strokes, texts = clip.texts, images = clip.images),
++        // v2.3.8: clipboard content can outlive a notebook switch — image paths are
++        // notebook-relative, so when pasting into a different notebook each image file
++        // must first be copied over; on failure we keep the original path as a fallback.
++        val images = if (clip.sourceNotebookId == null || clip.sourceNotebookId == notebookId || clip.images.isEmpty()) {
++            clip.images
++        } else {
++            val sourceNotebookId = clip.sourceNotebookId ?: notebookId
++            clip.images.map { img ->
++                val copied = noteStore.copyImageTo(sourceNotebookId, notebookId, img.path)
++                img.copy(path = copied ?: img.path)
++            }
++        }
++        val sel = (clip.strokes.map { it.id } + clip.texts.map { it.id } + images.map { it.id }).toSet()
++        val (strokes, texts, pastedImages) = rebind(
++            PageContentDto(strokes = clip.strokes, texts = clip.texts, images = images),
+             sel, 18f, 18f
+         )
+-        commit(UndoOp.ContentAdded(target, strokes, texts, images))
++        commit(UndoOp.ContentAdded(target, strokes, texts, pastedImages))
+         _state.update {
+             it.copy(
+-                selection = (strokes.map { s -> s.id } + texts.map { t -> t.id } + images.map { i -> i.id }).toSet(),
++                selection = (strokes.map { s -> s.id } + texts.map { t -> t.id } + pastedImages.map { i -> i.id }).toSet(),
+                 selectedPageId = target
+             )
+         }
+@@ -1984,9 +1999,20 @@ class EditorViewModel @Inject constructor(
+                 val remaining = s.pages.filter { it.id !in removedIds }
+                 s.copy(
+                     pages = remaining.reindexed(),
++                    // v2.3.8: same state purge as deletePage — contents, versions and
++                    // bitmaps of the removed pages would otherwise linger in memory
++                    // (and re-appear after undo of unrelated operations).
++                    contents = s.contents.filterKeys { it !in removedIds },
++                    versions = s.versions.filterKeys { it !in removedIds },
++                    bitmaps = s.bitmaps.filterKeys { it !in removedIds },
++                    selection = if (s.selectedPageId in removedIds) emptySet() else s.selection,
++                    selectedPageId = if (s.selectedPageId in removedIds) null else s.selectedPageId,
+                     currentPage = s.currentPage.coerceIn(0, (remaining.size - 1).coerceAtLeast(0))
+                 )
+             }
++            // v2.3.8: clear transient selection state pointing at removed pages.
++            if (textSelection.value?.pageId in removedIds) textSelection.value = null
++            if (ocrPrompt.value in removedIds) ocrPrompt.value = null
+             pushUndo(UndoOp.PagesRemoved(removed.sortedBy { it.second }.map { it.first }))
+         }
+     }
+@@ -2478,11 +2504,17 @@ class EditorViewModel @Inject constructor(
+ 
+     private var imageEditSnapshot: PageContentDto? = null
+ 
++    // v2.3.8: page the snapshot was taken from. The page can change (or vanish)
++    // while the editor sheet is open; pinning the id keeps the undo entry-point
++    // pointing at the page that was actually edited.
++    private var imageEditPageId: String? = null
++
+     /** Opens an editing session (appearance / crop): live edits, one undo step at the end. */
+     fun beginImageEdit() {
+         val s = _state.value
+         val pageId = s.selectedPageId ?: return
+         imageEditSnapshot = s.contents[pageId]
++        imageEditPageId = pageId
+     }
+ 
+     /** Live update of the selected image (no undo record per tick). */
+@@ -2505,9 +2537,14 @@ class EditorViewModel @Inject constructor(
+     fun endImageEdit() {
+         val snap = imageEditSnapshot ?: return
+         imageEditSnapshot = null
+-        val pageId = _state.value.selectedPageId ?: return
+-        val now = _state.value.contents[pageId] ?: return
+-        if (now != snap) pushUndo(UndoOp.ContentReplaced(pageId, snap, now))
++        // v2.3.8: use the pinned page id instead of the *current* selection —
++        // selectedPageId may have changed (or become null) mid-session.
++        val pageId = imageEditPageId
++        imageEditPageId = null
++        if (pageId != null) {
++            val now = _state.value.contents[pageId] ?: return
++            if (now != snap) pushUndo(UndoOp.ContentReplaced(pageId, snap, now))
++        }
+     }
+ 
+     /** Toggles the lock of the selected images (locked images are skipped by the lasso). */
+@@ -2576,14 +2613,24 @@ class EditorViewModel @Inject constructor(
+             _state.update { s ->
+                 s.copy(
+                     pages = s.pages.filter { it.id != page.id }.reindexed(),
++                    // v2.3.8: purge every trace of the deleted page from the in-memory
++                    // state — stale entries kept the page "alive" for undo stacking and
++                    // left selection handles floating over nothing.
++                    contents = s.contents - page.id,
++                    versions = s.versions - page.id,
+                     currentPage = s.currentPage.coerceAtMost(
+                         (s.pages.size - 2).coerceAtLeast(0)
+                     ),
+                     // The deleted page's PDF bitmap is not needed anymore; undo
+                     // re-renders it from the renderer cache.
+-                    bitmaps = s.bitmaps - page.id
++                    bitmaps = s.bitmaps - page.id,
++                    selection = if (s.selectedPageId == page.id) emptySet() else s.selection,
++                    selectedPageId = if (s.selectedPageId == page.id) null else s.selectedPageId
+                 )
+             }
++            // v2.3.8: transient per-page overlays must not outlive their page.
++            if (textSelection.value?.pageId == page.id) textSelection.value = null
++            if (ocrPrompt.value == page.id) ocrPrompt.value = null
+             pushUndo(UndoOp.PageRemoved(page, index))
+         }
+     }
+@@ -2735,9 +2782,14 @@ class EditorViewModel @Inject constructor(
+             }
+             is UndoOp.PageRemoved -> viewModelScope.launch {
+                 repo.insertPageEntity(op.page)
++                // v2.3.8: deletePage now purges the page's content from state,
++                // so undoing must reload it from disk or the page comes back empty.
++                val restored = runCatching { noteStore.loadPage(notebookId, op.page.id) }
++                    .getOrDefault(PageContentDto.EMPTY)
+                 _state.update { s ->
+                     s.copy(
+                         pages = s.pages.toMutableList().insertReindexed(op.page),
++                        contents = s.contents + (op.page.id to restored),
+                         versions = s.versions + (op.page.id to (s.versions[op.page.id] ?: 0L) + 1L)
+                     )
+                 }
+@@ -2746,9 +2798,13 @@ class EditorViewModel @Inject constructor(
+                 // Re-insert in ascending original order so index shifting replays correctly.
+                 op.pages.sortedBy { it.pageIndex }.forEach { page ->
+                     repo.insertPageEntity(page)
++                    // v2.3.8: same as PageRemoved — the batch delete purged contents.
++                    val restored = runCatching { noteStore.loadPage(notebookId, page.id) }
++                        .getOrDefault(PageContentDto.EMPTY)
+                     _state.update { s ->
+                         s.copy(
+                             pages = s.pages.toMutableList().insertReindexed(page),
++                            contents = s.contents + (page.id to restored),
+                             versions = s.versions + (page.id to (s.versions[page.id] ?: 0L) + 1L)
+                         )
+                     }
+@@ -2977,7 +3033,13 @@ class EditorViewModel @Inject constructor(
+     /** Fire-and-forget flush (lifecycle stop, export paths). The autosave
+      *  loop calls [flushDirtySuspend] directly so saves never overlap. */
+     fun flushDirty() {
+-        viewModelScope.launch { flushDirtySuspend() }
++        viewModelScope.launch {
++            // v2.3.8: 350ms guard — a flush fired right after a stroke (lifecycle
++            // stop, export, ...) raced the still-active input and produced IO
++            // contention mid-writing; wait out the input window first.
++            if (SystemClock.elapsedRealtime() - lastInputAt < 250) delay(350)
++            flushDirtySuspend()
++        }
+     }
+ 
+     /**

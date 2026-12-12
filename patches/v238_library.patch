@@ -1,0 +1,94 @@
+diff --git a/app/src/main/java/com/nanote/app/ui/library/LibraryScreen.kt b/app/src/main/java/com/nanote/app/ui/library/LibraryScreen.kt
+index 7da5780..60b195c 100644
+--- a/app/src/main/java/com/nanote/app/ui/library/LibraryScreen.kt
++++ b/app/src/main/java/com/nanote/app/ui/library/LibraryScreen.kt
+@@ -15,6 +15,9 @@ import androidx.compose.material.icons.rounded.DarkMode
+ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+ import androidx.compose.foundation.layout.windowInsetsPadding
+ import androidx.compose.foundation.layout.statusBars
++import androidx.compose.foundation.text.KeyboardActions
++import androidx.compose.runtime.LaunchedEffect
++import androidx.compose.runtime.collectAsState
+ import androidx.compose.foundation.layout.WindowInsets
+ import androidx.compose.ui.draw.drawBehind
+ import androidx.compose.foundation.border
+@@ -165,8 +168,8 @@ fun LibraryScreen(
+     // Multi-selection of notebooks (ids); empty = normal mode.
+     var selectedIds by rememberSaveable { mutableStateOf(setOf<String>()) }
+     var moveSelectionOpen by remember { mutableStateOf(false) }
+-    var exportingCount by remember { mutableStateOf(0) }
+-    val exportedFiles = remember { ArrayList<File>() }
++    // v2.3.8: batch export moved to the ViewModel — observe the ready files instead of local counters.
++    val batchReady by vm.batchReady.collectAsState()
+ 
+     var folderColorTarget by remember { mutableStateOf<FolderEntity?>(null) }
+ 
+@@ -186,6 +189,14 @@ fun LibraryScreen(
+ 
+     val currentFolder = state.folders.firstOrNull { it.id == state.folderId }
+ 
++    // v2.3.8: share the batch as soon as all exports have finished and clear the one-shot stream.
++    LaunchedEffect(batchReady) {
++        if (batchReady.isNotEmpty()) {
++            ShareUtils.shareFiles(context, batchReady, "application/pdf")
++            vm.consumeBatch()
++        }
++    }
++
+     val pdfPicker = rememberLauncherForActivityResult(
+         ActivityResultContracts.OpenDocument()
+     ) { uri ->
+@@ -371,15 +382,8 @@ fun LibraryScreen(
+                     if (targets.size == 1) {
+                         exportNotebook(targets[0])
+                     } else if (targets.size > 1) {
+-                        exportedFiles.clear()
+-                        exportingCount = targets.size
+-                        targets.forEach { nb ->
+-                            vm.exportPdf(nb, exportsDir()) { file ->
+-                                file?.let { exportedFiles.add(it) }
+-                                exportingCount -= 1
+-                                if (exportingCount == 0) ShareUtils.shareFiles(context, exportedFiles, "application/pdf")
+-                            }
+-                        }
++                        // v2.3.8: the ViewModel collects the finished exports and exposes them via batchReady.
++                        vm.exportMany(targets, exportsDir())
+                     }
+                 },
+                 onDelete = {
+@@ -686,6 +690,7 @@ private fun AppHeader(
+     subtitle: String,
+     query: String,
+     onQueryChange: (String) -> Unit,
++    onSubmit: () -> Unit = {},
+     searching: Boolean,
+     onSearchToggle: () -> Unit,
+     showSearch: Boolean,
+@@ -790,6 +795,8 @@ private fun AppHeader(
+                 onValueChange = onQueryChange,
+                 placeholder = { Text(stringResource(R.string.search_notes)) },
+                 singleLine = true,
++                // v2.3.8: pressing the search/done IME action commits the query (records recent searches).
++                keyboardActions = KeyboardActions(onSearch = { onSubmit() }),
+                 leadingIcon = { Icon(Icons.Rounded.Search, null) },
+                 trailingIcon = {
+                     IconButton(onClick = { onQueryChange("") }) {
+@@ -939,6 +946,8 @@ private fun HomeContent(
+         },
+         query = state.query,
+         onQueryChange = vm::setQuery,
++        // v2.3.8: only Home records recent searches — submit on IME action instead of every keystroke.
++        onSubmit = { vm.submitQuery(state.query) },
+         searching = searchOpen,
+         onSearchToggle = {
+             searchOpen = !searchOpen
+@@ -972,7 +981,8 @@ private fun HomeContent(
+                 }
+             } else if (searchOpen && state.query.isBlank()) {
+                 item(key = "recent-searches", span = { GridItemSpan(maxLineSpan) }) {
+-                    RecentSearches(state.recentSearches) { vm.setQuery(it) }
++                    // v2.3.8: re-picking a recent search submits it so it stays on top of the list.
++                    RecentSearches(state.recentSearches) { vm.submitQuery(it) }
+                     Spacer(Modifier.height(10.dp))
+                 }
+             }
