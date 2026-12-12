@@ -25,8 +25,8 @@ android {
         applicationId = "com.nanote.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 27
-        versionName = "2.3.7"
+        versionCode = 28
+        versionName = "2.3.8"
         // The on-device translation engine (ML Kit) ships per-ABI native
         // libraries (~16 MB each). x86 / x86_64 only serve emulators — dropping
         // them halves the APK size while covering all physical devices.

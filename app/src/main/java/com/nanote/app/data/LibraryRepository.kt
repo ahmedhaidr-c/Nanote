@@ -13,6 +13,7 @@ import com.nanote.app.domain.PageTemplate
 import com.nanote.app.pdf.PdfOps
 import com.nanote.app.pdf.PdfRenderManager
 import kotlinx.coroutines.flow.Flow
+import androidx.room.withTransaction
 import kotlinx.coroutines.flow.first
 import java.io.File
 import javax.inject.Inject
@@ -20,6 +21,7 @@ import javax.inject.Singleton
 
 @Singleton
 class LibraryRepository @Inject constructor(
+    private val db: com.nanote.app.data.db.AppDatabase,
     private val folderDao: FolderDao,
     private val notebookDao: NotebookDao,
     private val pageDao: PageDao,
@@ -28,6 +30,11 @@ class LibraryRepository @Inject constructor(
     private val renderManager: PdfRenderManager,
     private val settingsRepo: com.nanote.app.data.SettingsRepository
 ) {
+    // v2.3.8: every multi-statement write below is wrapped in
+    // db.withTransaction — if the second statement failed (disk full, SQLite
+    // error) the notebook row survived with pageCount = N but zero pages, and
+    // the editor opened a blank notebook. Room's withTransaction rolls back
+    // the whole group on failure.
     fun observeNotebooks(): Flow<List<NotebookEntity>> = notebookDao.observeAll()
 
     val libraryPrefs: Flow<com.nanote.app.data.LibraryPrefs> = settingsRepo.libraryPrefs
@@ -113,8 +120,10 @@ class LibraryRepository @Inject constructor(
             height = height,
             bgColor = bgColor
         )
-        notebookDao.upsert(notebook)
-        pageDao.upsert(page)
+        db.withTransaction {
+            notebookDao.upsert(notebook)
+            pageDao.upsert(page)
+        }
         return notebook
     }
 
@@ -141,7 +150,6 @@ class LibraryRepository @Inject constructor(
             pdfPath = pdfName,
             pageCount = count
         )
-        notebookDao.upsert(notebook)
         val pages = (0 until count).map { i ->
             PageEntity(
                 id = noteStore.newId(),
@@ -153,7 +161,10 @@ class LibraryRepository @Inject constructor(
                 pdfPageIndex = i
             )
         }
-        pageDao.upsertAll(pages)
+        db.withTransaction {
+            notebookDao.upsert(notebook)
+            pageDao.upsertAll(pages)
+        }
         return notebook
     }
 
@@ -211,18 +222,20 @@ class LibraryRepository @Inject constructor(
         val pageMap = pages.associate { it.id to noteStore.newId() }
         noteStore.copyNotebook(id, newNbId, pageMap)
         val now = System.currentTimeMillis()
-        notebookDao.upsert(
-            nb.copy(
-                id = newNbId,
-                title = nb.title + " 2",
-                createdAt = now,
-                updatedAt = now,
-                deletedAt = 0L,
-                openedAt = 0L,
-                pageCount = pages.size
+        db.withTransaction {
+            notebookDao.upsert(
+                nb.copy(
+                    id = newNbId,
+                    title = nb.title + " 2",
+                    createdAt = now,
+                    updatedAt = now,
+                    deletedAt = 0L,
+                    openedAt = 0L,
+                    pageCount = pages.size
+                )
             )
-        )
-        pageDao.upsertAll(pages.map { it.copy(id = pageMap[it.id]!!, notebookId = newNbId) })
+            pageDao.upsertAll(pages.map { it.copy(id = pageMap[it.id]!!, notebookId = newNbId) })
+        }
     }
 
     suspend fun touchNotebook(id: String, page: Int) =
@@ -247,19 +260,25 @@ class LibraryRepository @Inject constructor(
             width = width,
             height = height
         )
-        pageDao.insertAt(page)
-        notebookDao.incrementPageCount(notebookId, System.currentTimeMillis())
+        db.withTransaction {
+            pageDao.insertAt(page)
+            notebookDao.incrementPageCount(notebookId, System.currentTimeMillis())
+        }
         return page
     }
 
     suspend fun insertPageEntity(page: PageEntity) {
-        pageDao.insertAt(page)
-        notebookDao.incrementPageCount(page.notebookId, System.currentTimeMillis())
+        db.withTransaction {
+            pageDao.insertAt(page)
+            notebookDao.incrementPageCount(page.notebookId, System.currentTimeMillis())
+        }
     }
 
     suspend fun deletePageEntity(page: PageEntity) {
-        pageDao.deleteAt(page)
-        notebookDao.decrementPageCount(page.notebookId, System.currentTimeMillis())
+        db.withTransaction {
+            pageDao.deleteAt(page)
+            notebookDao.decrementPageCount(page.notebookId, System.currentTimeMillis())
+        }
     }
 
     suspend fun setTemplate(pageId: String, template: String) {
@@ -277,8 +296,10 @@ class LibraryRepository @Inject constructor(
     /** Inserts a copy of [page] (same template/size/background) right after it. */
     suspend fun duplicatePage(page: PageEntity): PageEntity {
         val copy = page.copy(id = noteStore.newId(), pageIndex = page.pageIndex + 1)
-        pageDao.insertAt(copy)
-        notebookDao.incrementPageCount(page.notebookId, System.currentTimeMillis())
+        db.withTransaction {
+            pageDao.insertAt(copy)
+            notebookDao.incrementPageCount(page.notebookId, System.currentTimeMillis())
+        }
         return copy
     }
 

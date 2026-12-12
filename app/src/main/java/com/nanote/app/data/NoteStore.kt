@@ -128,6 +128,17 @@ class NoteStore @Inject constructor(
             ioMutex.withLock {
                 contents.forEach { (pid, c) ->
                     val f = pageFile(notebookId, pid)
+                    // v2.3.8: a page whose file failed to decode keeps its
+                    // (empty) placeholder out of the autosave — the next tick
+                    // would otherwise write a fresh EMPTY page over the id and
+                    // the ink would only live on in the .corrupt backup. As soon
+                    // as the user inks on the page (content != EMPTY) the file
+                    // is written again, as a brand-new page.
+                    if (c == com.nanote.app.domain.PageContentDto.EMPTY &&
+                        corruptPages.contains("$notebookId/$pid")
+                    ) {
+                        return@forEach
+                    }
                     runCatching {
                         f.parentFile?.mkdirs()
                         // Atomic write: never leave a truncated file behind when
@@ -144,6 +155,10 @@ class NoteStore @Inject constructor(
             failed
         }
 
+    /** Pages whose stored file failed to decode (v2.3.8 — see saveAll). */
+    private val corruptPages: MutableSet<String> =
+        java.util.concurrent.ConcurrentHashMap.newKeySet()
+
     private fun readPageLocked(notebookId: String, pageId: String): com.nanote.app.domain.PageContentDto {
         val f = pageFile(notebookId, pageId)
         if (!f.exists()) return com.nanote.app.domain.PageContentDto.EMPTY
@@ -152,6 +167,7 @@ class NoteStore @Inject constructor(
         }.getOrElse {
             // Keep the damaged file for recovery instead of silently mapping it
             // to an empty page (the next save would overwrite the ink forever).
+            corruptPages.add("$notebookId/$pageId")
             val backup = File(f.parentFile, f.name + ".corrupt")
             runCatching { if (!backup.exists()) f.renameTo(backup) }
             com.nanote.app.domain.PageContentDto.EMPTY
@@ -182,6 +198,25 @@ class NoteStore @Inject constructor(
 
     fun imageFile(notebookId: String, relativePath: String): File =
         File(notebookDir(notebookId), relativePath)
+
+    /**
+     * v2.3.8: copies an image file from one notebook's store into another's
+     * and returns the new notebook-relative path (null when the source is
+     * missing or the copy fails — the caller keeps the original path then).
+     * Used by cross-notebook paste: image paths are notebook-relative, so a
+     * pasted image in another notebook could never render without this.
+     */
+    fun copyImageTo(fromNotebookId: String, toNotebookId: String, relativePath: String): String? =
+        runCatching {
+            val src = imageFile(fromNotebookId, relativePath)
+            if (!src.exists() || !src.isFile) return null
+            val ext = src.extension.ifBlank { "png" }
+            val name = "${newId()}.$ext"
+            val out = imageFile(toNotebookId, "images/$name")
+            out.parentFile?.mkdirs()
+            src.copyTo(out, overwrite = false)
+            "images/$name"
+        }.getOrNull()
 
     /**
      * Largest power-of-two sample size that keeps the decoded longest side
