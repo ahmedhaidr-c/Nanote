@@ -1,0 +1,615 @@
+diff --git a/app/src/main/java/com/nanote/app/ink/InkGeometry.kt b/app/src/main/java/com/nanote/app/ink/InkGeometry.kt
+index 01fdcc1..ab58d9d 100644
+--- a/app/src/main/java/com/nanote/app/ink/InkGeometry.kt
++++ b/app/src/main/java/com/nanote/app/ink/InkGeometry.kt
+@@ -45,8 +45,11 @@ object InkGeometry {
+     /** Average-pressure based stroke width: light strokes draw thinner. */
+     fun strokeWidth(stroke: StrokeDto): Float {
+         if (stroke.tool == "HIGHLIGHTER") return stroke.size
+-        val avgP = if (stroke.points.isEmpty()) 0.6f
+-        else stroke.points.map { it.p }.average().toFloat().coerceIn(0f, 1f)
++        val pts = stroke.points
++        if (pts.isEmpty()) return stroke.size * 0.55f
++        var sum = 0f
++        for (pt in pts) sum += pt.p
++        val avgP = (sum / pts.size).coerceIn(0f, 1f)
+         return stroke.size * (0.55f + 0.45f * avgP)
+     }
+ 
+diff --git a/app/src/main/java/com/nanote/app/ink/PagePainter.kt b/app/src/main/java/com/nanote/app/ink/PagePainter.kt
+index 9763f38..566b459 100644
+--- a/app/src/main/java/com/nanote/app/ink/PagePainter.kt
++++ b/app/src/main/java/com/nanote/app/ink/PagePainter.kt
+@@ -25,6 +25,8 @@ import android.text.style.TypefaceSpan
+ import android.text.style.UnderlineSpan
+ import android.graphics.Typeface
+ import com.nanote.app.domain.TextPresets
++import java.util.IdentityHashMap
++import kotlin.math.abs
+ import kotlin.math.min
+ import android.text.StaticLayout
+ import android.text.TextPaint
+@@ -64,6 +66,10 @@ fun interface PageBaseDrawer {
+  */
+ object PagePainter {
+ 
++    /** Width tolerance of the variable-width chunk coalescing (fraction of
++     *  the chunk's reference width — sub-pixel at note-writing sizes). */
++    private const val VARIABLE_WIDTH_EPS = 0.22f
++
+     const val LINE_GAP = 28f
+     const val GRID = 24f
+     const val MARGIN = 24f
+@@ -111,6 +117,148 @@ object PagePainter {
+     private val p: Paints
+         get() = paints.get() ?: Paints().also { paints.set(it) }
+ 
++    /**
++     * Metadata of a recorded page picture. The stroke/text/image counts and
++     * the id of the last recorded stroke let the canvas detect APPEND-ONLY
++     * content changes (the writing / highlighting hot path) and draw just
++     * the newly appended strokes on top of the stale picture while a fresh
++     * one is recorded off the UI thread — instead of re-recording the whole
++     * page synchronously after every pen-up (that cost grows linearly with
++     * the amount of ink on the page and made dense pages progressively
++     * laggy — the reported "one written page slows down" behaviour).
++     */
++    class PagePicture(
++        val version: Long,
++        val picture: Picture,
++        val strokeCount: Int,
++        val lastStrokeId: String?,
++        val textCount: Int,
++        val imageCount: Int
++    )
++
++    /**
++     * Reusable incremental region for the LIVE marker (highlighter) stroke:
++     * on every pointer move only the outline feet of the points appended
++     * since the previous frame are unioned into the cached region — O(new
++     * points) per frame instead of rebuilding the whole stroke outline
++     * every frame (O(total points) — quadratic over one long swipe, which
++     * is exactly why long highlighter strokes slowed down mid-stroke).
++     * Union is associative, so the incremental region is identical to the
++     * full recompute; the committed render always recomputes the exact
++     * region once at picture-record time anyway.
++     */
++    class LiveMarkerRegion {
++        internal var count = 0
++        internal var region: Path? = null
++        // Last point seen at the cached size: a straightened stroke keeps the
++        // point count fixed while its last point moves — detect and recompute.
++        internal var lastX = 0f
++        internal var lastY = 0f
++        fun reset() {
++            count = 0
++            region = null
++        }
++    }
++
++    /** Incremental counterpart of [markerRegion] for a single growing stroke. */
++    fun markerRegionIncremental(stroke: StrokeDto, cache: LiveMarkerRegion): Path? {
++        val pts = stroke.points
++        if (pts.isEmpty()) {
++            cache.reset()
++            return null
++        }
++        val last = pts.last()
++        if (cache.count == pts.size && (last.x != cache.lastX || last.y != cache.lastY)) {
++            // Same count but the last point moved (a straightened stroke being
++            // dragged): recompute from scratch — a plain union would keep every
++            // previous position tinted, and a straightened stroke is only two
++            // points, so the recompute is trivial.
++            cache.reset()
++        }
++        // Shorter than the cached prefix (replaced stroke): drop the cache
++        // and recompute from scratch once.
++        if (cache.count > pts.size) cache.reset()
++        if (cache.count == pts.size) return cache.region
++        if (cache.region == null) {
++            cache.region = markerRegion(listOf(stroke))
++            cache.count = pts.size
++            cache.lastX = last.x
++            cache.lastY = last.y
++            return cache.region
++        }
++        // Union only the tail: start two points back so the junction segment
++        // between the already-unioned part and the new points is included
++        // and the union stays seamless.
++        val from = (cache.count - 2).coerceAtLeast(0)
++        val tail = if (from == 0) pts else pts.subList(from, pts.size)
++        if (tail.size >= 2) {
++            val outline = p.outline
++            outline.strokeWidth = stroke.size
++            val scratch = Path()
++            InkGeometry.smoothPath(tail, scratch)
++            val foot = Path()
++            if (outline.getFillPath(scratch, foot) && !foot.isEmpty) {
++                val cur = cache.region
++                cache.region = when {
++                    cur == null -> foot
++                    cur.op(foot, Path.Op.UNION) -> cur
++                    else -> Path(cur).apply { addPath(foot) }
++                }
++                cache.count = pts.size
++                cache.lastX = last.x
++                cache.lastY = last.y
++            }
++            // else: leave the count alone — the next frame retries with a
++            // window that still includes these points.
++        } else {
++            cache.count = pts.size
++            cache.lastX = last.x
++            cache.lastY = last.y
++        }
++        return cache.region
++    }
++
++    /**
++     * Draws a batch of already-committed strokes that are not folded into
++     * the page picture yet (the append-only overlay of the canvas fast
++     * path). Non-highlighter strokes go through the shared per-stroke
++     * picture cache — the pictures recorded here are exactly the ones the
++     * fold will replay. Highlighters draw a flat translucent fill for the
++     * brief overlay window: re-drawing the page base clipped to the marker
++     * region (the committed multiply tint) would COVER older ink inside the
++     * region until the fold lands, and the fold can lag behind by several
++     * strokes on a dense page.
++     * [regionCache] memoises highlighter regions by stroke id — the overlay
++     * redraws every frame, and rebuilding a long marker region per frame
++     * would reintroduce the quadratic cost.
++     */
++    fun drawAppendedStrokes(
++        canvas: Canvas,
++        page: PageEntity,
++        strokes: List<StrokeDto>,
++        images: List<ImageDto>,
++        bitmap: Bitmap?,
++        imageLoader: (String) -> Bitmap?,
++        regionCache: HashMap<String, Path>
++    ) {
++        if (strokes.isEmpty()) return
++        // Layer order of the committed renderer: shape fills first, then the rest.
++        strokes.filter { it.isShapeFill }.forEach { drawCommittedStroke(canvas, it) }
++        strokes.forEach { st ->
++            if (st.isShapeFill) return@forEach
++            if (st.tool == InkTool.HIGHLIGHTER) {
++                val region = regionCache.getOrPut(st.id) { markerRegion(listOf(st)) ?: Path() }
++                if (!region.isEmpty) {
++                    p.fillShape.color = st.color.toInt()
++                    p.fillShape.alpha = highlighterAlpha(st)
++                    canvas.drawPath(region, p.fillShape)
++                }
++            } else {
++                drawCommittedStroke(canvas, st)
++            }
++        }
++    }
++
+     /** A bitmap placed on the page beneath the ink (image element or PDF page). */
+     private class BaseImage(
+         val bmp: Bitmap?, val path: String, val x: Float, val y: Float,
+@@ -118,6 +266,191 @@ object PagePainter {
+         val opacity: Float = 1f, val cornerRadius: Float = 0f, val crop: CropInfo? = null
+     )
+ 
++    // ------------------------------------------------------------------
++    // v2.3.9 render caches. Re-recording a page (the async fold, the sync
++    // re-record after mutations, thumbnails and exports) used to redo all
++    // per-stroke / per-text work from scratch: re-smooth every point of every
++    // stroke, re-layout every text element and re-merge every highlighter
++    // region — so a dense page got more expensive with every stroke added.
++    // The caches below make the marginal cost of a re-record proportional to
++    // what actually changed:
++    //  - each committed stroke is recorded ONCE into its own small vector
++    //    Picture (keyed by object identity — move / recolor / undo create new
++    //    StrokeDto instances, so a stale entry can never be hit) and every
++    //    later re-record just replays those pictures;
++    //  - each text element keeps its StaticLayout (with its own paint);
++    //  - each highlighter keeps its marker footprint and each (color, alpha)
++    //    group keeps its merged region, extended incrementally when strokes
++    //    are only ADDED (the writing / highlighting hot path);
++    //  - the MULTIPLY colour filters are memoised per tint.
++    // All maps are LRU + synchronized: they are shared with the thumbnail
++    // renderer and the export / fold pipelines, which run on IO threads.
++    // ------------------------------------------------------------------
++
++    /** Identity key: mutations produce new [StrokeDto] instances, so
++     *  identity IS the validity token — an entry is only ever hit while the
++     *  exact same immutable instance is still referenced by the content. */
++    private class StrokeKey(val stroke: StrokeDto) {
++        override fun equals(other: Any?) = other is StrokeKey && other.stroke === stroke
++        override fun hashCode() = System.identityHashCode(stroke)
++    }
++
++    /** A stroke pre-recorded into its own vector picture + its page-local origin. */
++    private class StrokePic(val picture: Picture, val ox: Float, val oy: Float)
++
++    /** Cached merged marker region of one (color, alpha) group. */
++    private class MarkerGroup(
++        val fingerprint: Long,
++        val members: Array<StrokeDto>,
++        val region: Path?
++    )
++
++    private const val STROKE_PIC_CACHE_MAX = 900
++    private const val MARKER_FOOT_CACHE_MAX = 900
++    private const val TEXT_LAYOUT_CACHE_MAX = 240
++    private const val MARKER_GROUP_CACHE_MAX = 48
++
++    private val strokePics = LinkedHashMap<StrokeKey, StrokePic>(128, 0.75f, true)
++    private val markerFeet = LinkedHashMap<StrokeKey, Path>(128, 0.75f, true)
++    private val markerGroups = LinkedHashMap<Long, MarkerGroup>(16, 0.75f, true)
++    private val textLayouts = LinkedHashMap<TextDto, StaticLayout>(48, 0.75f, true)
++    private val tintFilters = HashMap<Int, PorterDuffColorFilter>()
++
++    private fun <K, V> trimLRU(map: LinkedHashMap<K, V>, max: Int) {
++        if (map.size <= max) return
++        val it = map.entries.iterator()
++        var drop = map.size - max
++        while (drop-- > 0 && it.hasNext()) {
++            it.next()
++            it.remove()
++        }
++    }
++
++    /** Records [stroke] into its own cached picture (see [strokePics]). */
++    private fun strokePic(stroke: StrokeDto): StrokePic {
++        synchronized(strokePics) { strokePics[StrokeKey(stroke)]?.let { return it } }
++        var minX = Float.MAX_VALUE
++        var minY = Float.MAX_VALUE
++        var maxX = -Float.MAX_VALUE
++        var maxY = -Float.MAX_VALUE
++        val pad = stroke.size + 2f
++        for (pt in stroke.points) {
++            if (pt.x < minX) minX = pt.x
++            if (pt.x > maxX) maxX = pt.x
++            if (pt.y < minY) minY = pt.y
++            if (pt.y > maxY) maxY = pt.y
++        }
++        if (stroke.points.isEmpty()) { minX = 0f; minY = 0f; maxX = 0f; maxY = 0f }
++        val w = (maxX - minX + pad * 2f).coerceAtLeast(1f).toInt()
++        val h = (maxY - minY + pad * 2f).coerceAtLeast(1f).toInt()
++        val picture = Picture()
++        val canvas = picture.beginRecording(w, h)
++        canvas.translate(pad - minX, pad - minY)
++        if (stroke.isShapeFill) drawShapeFill(canvas, stroke) else drawStroke(canvas, stroke)
++        picture.endRecording()
++        val sp = StrokePic(picture, minX - pad, minY - pad)
++        synchronized(strokePics) {
++            strokePics[StrokeKey(stroke)] = sp
++            trimLRU(strokePics, STROKE_PIC_CACHE_MAX)
++        }
++        return sp
++    }
++
++    /** Draws a committed stroke through its cached picture — O(1) per stroke
++     *  per re-record instead of re-smoothing all of its points. */
++    private fun drawCommittedStroke(canvas: Canvas, stroke: StrokeDto) {
++        val sp = strokePic(stroke)
++        val sc = canvas.save()
++        canvas.translate(sp.ox, sp.oy)
++        canvas.drawPicture(sp.picture)
++        canvas.restoreToCount(sc)
++    }
++
++    /** Fresh marker footprint of one stroke (no caching). */
++    private fun markerFootprintUncached(stroke: StrokeDto): Path? {
++        val outline = p.outline
++        outline.strokeWidth = stroke.size
++        val scratch = Path()
++        InkGeometry.smoothPath(stroke.points, scratch)
++        val foot = Path()
++        if (!outline.getFillPath(scratch, foot) || foot.isEmpty) return null
++        return foot
++    }
++
++    /** Cached marker footprint of one committed highlighter stroke. */
++    private fun markerFootprint(stroke: StrokeDto): Path? {
++        val key = StrokeKey(stroke)
++        synchronized(markerFeet) { markerFeet[key]?.let { return it } }
++        val foot = markerFootprintUncached(stroke) ?: return null
++        synchronized(markerFeet) {
++            markerFeet[key] = foot
++            trimLRU(markerFeet, MARKER_FOOT_CACHE_MAX)
++        }
++        return foot
++    }
++
++    /** Appends [foot] to [region] (set union). The passed-in paths are never
++     *  mutated when they are shared cache entries — the accumulator is either
++     *  a private instance already or a fresh copy of a cached region. */
++    private fun unionInto(region: Path?, foot: Path): Path = when {
++        region == null -> Path(foot)
++        region.op(foot, Path.Op.UNION) -> region
++        else -> Path(region).apply { addPath(foot) }
++    }
++
++    /**
++     * Merged marker region of a (color, alpha) group with commit-level
++     * memoisation. The fingerprint only changes when the group's stroke SET
++     * changes; the incremental path additionally skips even the fingerprint
++     * miss when the members only GREW (append-only writes): the cached
++     * region is copied and unioned with just the new footprints, so a page
++     * with hundreds of markers never re-merges the whole group per commit.
++     */
++    private fun markerGroupRegion(color: Int, alpha: Int, strokes: List<StrokeDto>): Path? {
++        var fp = strokes.size.toLong()
++        strokes.forEach { s ->
++            fp = fp * 31L + System.identityHashCode(s).toLong()
++            fp = fp * 31L + s.points.size.toLong()
++        }
++        val key = (color.toLong() and 0xFFFFFFFFL) or ((alpha.toLong() and 0xFFL) shl 32)
++        synchronized(markerGroups) {
++            markerGroups[key]?.let { if (it.fingerprint == fp) return it.region }
++        }
++        val cached = synchronized(markerGroups) { markerGroups[key] }
++        var region: Path?
++        if (cached != null && cached.members.size <= strokes.size &&
++            cached.members.all { m -> strokes.any { it === m } }
++        ) {
++            // Append-only update: start from a private copy of the cached
++            // region and union only the footprints of the new strokes.
++            val known = IdentityHashMap<StrokeDto, Boolean>()
++            cached.members.forEach { known[it] = true }
++            region = cached.region?.let { Path(it) }
++            strokes.forEach { s ->
++                if (known.containsKey(s) || s.points.isEmpty()) return@forEach
++                val foot = markerFootprint(s) ?: return@forEach
++                region = unionInto(region, foot)
++            }
++        } else {
++            region = markerRegion(strokes, useFootprintCache = true)
++        }
++        val group = MarkerGroup(fp, strokes.toTypedArray(), region)
++        synchronized(markerGroups) {
++            markerGroups[key] = group
++            trimLRU(markerGroups, MARKER_GROUP_CACHE_MAX)
++        }
++        return region
++    }
++
++    /** Cached MULTIPLY filter for a pre-computed marker tint. */
++    private fun multiplyTintFilter(tint: Int): PorterDuffColorFilter {
++        synchronized(tintFilters) {
++            tintFilters[tint]?.let { return it }
++            if (tintFilters.size >= 32) tintFilters.clear()
++            return PorterDuffColorFilter(tint, PorterDuff.Mode.MULTIPLY).also { tintFilters[tint] = it }
++        }
++    }
++
+     /** Paper background colors offered for note pages. */
+     val paperColors = listOf(
+         0xFFFFFFFFL, // white
+@@ -337,21 +670,23 @@ object PagePainter {
+         if (highlighters.isNotEmpty()) {
+             // One tint per (color, opacity) group: the strokes are merged into a
+             // single region, so self-overlaps never stack and the tint is applied
+-            // exactly once.
++            // exactly once. The merged region is memoised per group and extended
++            // incrementally on append-only changes.
+             highlighters
+                 .groupBy { it.color to highlighterAlpha(it) }
+                 .forEach { (key, strokes) ->
+-                    val region = markerRegion(strokes) ?: return@forEach
++                    val region = markerGroupRegion(key.first.toInt(), key.second, strokes) ?: return@forEach
+                     drawMarkerTint(canvas, region, key.first.toInt(), key.second, base)
+                 }
+         }
+-        // Filled shape interiors first, then everything else on top.
+-        content.strokes.filter { it.isShapeFill }.forEach { drawShapeFill(canvas, it) }
++        // Filled shape interiors first, then everything else on top — both
++        // through the per-stroke picture cache.
++        content.strokes.filter { it.isShapeFill }.forEach { drawCommittedStroke(canvas, it) }
+         content.strokes.forEach { stroke ->
+             when {
+                 stroke.tool == InkTool.HIGHLIGHTER -> Unit
+                 stroke.isShapeFill -> Unit
+-                else -> drawStroke(canvas, stroke)
++                else -> drawCommittedStroke(canvas, stroke)
+             }
+         }
+         content.texts.forEach { drawText(canvas, it) }
+@@ -488,23 +823,23 @@ object PagePainter {
+      * overlapping strokes form one region (a plain winding path would cancel
+      * out where two outlines of opposite direction overlap).
+      */
+-    private fun markerRegion(strokes: List<StrokeDto>): Path? {
++    private fun markerRegion(strokes: List<StrokeDto>, useFootprintCache: Boolean = false): Path? {
+         val outline = p.outline
+         val scratch = Path()
+         var region: Path? = null
+         strokes.forEach { stroke ->
+             if (stroke.points.isEmpty()) return@forEach
+-            outline.strokeWidth = stroke.size
+-            scratch.rewind()
+-            InkGeometry.smoothPath(stroke.points, scratch)
+-            val foot = Path()
+-            if (!outline.getFillPath(scratch, foot) || foot.isEmpty) return@forEach
+-            val cur = region
+-            region = when {
+-                cur == null -> foot
+-                cur.op(foot, Path.Op.UNION) -> cur
+-                else -> Path(cur).apply { addPath(foot) }
++            val foot: Path = if (useFootprintCache) {
++                markerFootprint(stroke) ?: return@forEach
++            } else {
++                outline.strokeWidth = stroke.size
++                scratch.rewind()
++                InkGeometry.smoothPath(stroke.points, scratch)
++                val f = Path()
++                if (!outline.getFillPath(scratch, f) || f.isEmpty) return@forEach
++                f
+             }
++            region = unionInto(region, foot)
+         }
+         return region
+     }
+@@ -523,7 +858,7 @@ object PagePainter {
+         base: PageBaseDrawer?
+     ) {
+         if (base != null) {
+-            val filter = PorterDuffColorFilter(markerTintOnWhite(color, alpha), PorterDuff.Mode.MULTIPLY)
++            val filter = multiplyTintFilter(markerTintOnWhite(color, alpha))
+             val sc = canvas.save()
+             canvas.clipPath(region)
+             base.draw(canvas, filter)
+@@ -544,14 +879,23 @@ object PagePainter {
+     }
+ 
+     /** Live stroke being drawn right now (pen, highlighter or shape outline). */
+-    fun drawStroke(canvas: Canvas, stroke: StrokeDto, base: PageBaseDrawer? = null) {
++    fun drawStroke(
++        canvas: Canvas,
++        stroke: StrokeDto,
++        base: PageBaseDrawer? = null,
++        liveRegion: LiveMarkerRegion? = null
++    ) {
+         if (stroke.points.isEmpty()) return
+         val paint = p.stroke
+         paint.color = stroke.color.toInt()
+         paint.xfermode = null
+         when (stroke.tool) {
+             InkTool.HIGHLIGHTER -> {
+-                val region = markerRegion(listOf(stroke)) ?: return
++                val region = if (liveRegion != null)
++                    markerRegionIncremental(stroke, liveRegion)
++                else
++                    markerRegion(listOf(stroke))
++                region ?: return
+                 drawMarkerTint(canvas, region, stroke.color.toInt(), highlighterAlpha(stroke), base)
+             }
+             InkTool.SHAPE -> {
+@@ -590,8 +934,15 @@ object PagePainter {
+ 
+     /**
+      * Pressure-driven stroke rendering for fountain / brush / pencil pens:
+-     * each segment is drawn with an interpolated width, giving the natural
+-     * taper and thick-thin variation of a real pen tip.
++     * consecutive segments whose widths stay within a small fraction of the
++     * chunk's reference width are coalesced into a single stroked path.
++     * Pressure changes smoothly along a stroke, so the sub-epsilon width
++     * steps are invisible under anti-aliasing (round caps hide the chunk
++     * seams) — while the op count of a long handwriting stroke drops by
++     * orders of magnitude. A per-segment drawLine made a dense page cost
++     * one GPU op per point on EVERY frame its picture replays (writing,
++     * panning, zooming) — hundreds of thousands of ops on a heavily
++     * inked page.
+      */
+     private fun drawVariableStroke(canvas: Canvas, stroke: StrokeDto) {
+         val pts = stroke.points
+@@ -609,15 +960,36 @@ object PagePainter {
+             canvas.drawPoint(pt.x, pt.y, paint)
+             return
+         }
+-        var lastWidth = widthFor(pts[0].p, base, isBrush, isPencil)
+-        for (i in 1 until pts.size) {
+-            val a = pts[i - 1]
+-            val b = pts[i]
+-            val w = widthFor(b.p, base, isBrush, isPencil)
+-            paint.strokeWidth = (lastWidth + w) / 2f
+-            canvas.drawLine(a.x, a.y, b.x, b.y, paint)
+-            lastWidth = w
++        val path = Path()
++        var refW = widthFor(pts[0].p, base, isBrush, isPencil)
++        var lastW = refW
++        var chunkStart = 0
++        path.moveTo(pts[0].x, pts[0].y)
++        var i = 1
++        while (i < pts.size) {
++            val w = widthFor(pts[i].p, base, isBrush, isPencil)
++            if (abs(w - refW) > VARIABLE_WIDTH_EPS * refW) {
++                if (i - 1 > chunkStart) {
++                    // Width drifted past the chunk's reference: flush the chunk
++                    // with its average width and start the next chunk at the
++                    // shared point.
++                    paint.strokeWidth = (refW + lastW) / 2f
++                    canvas.drawPath(path, paint)
++                    path.reset()
++                    path.moveTo(pts[i - 1].x, pts[i - 1].y)
++                    chunkStart = i - 1
++                    refW = lastW
++                } else {
++                    // The chunk has no segment yet: adopt the new reference.
++                    refW = w
++                }
++            }
++            path.lineTo(pts[i].x, pts[i].y)
++            lastW = w
++            i++
+         }
++        paint.strokeWidth = (refW + lastW) / 2f
++        canvas.drawPath(path, paint)
+     }
+ 
+     private fun widthFor(pressure: Float, base: Float, brush: Boolean, pencil: Boolean): Float {
+@@ -652,7 +1024,11 @@ object PagePainter {
+             canvas.rotate(t.rotation, t.x + layout.width / 2f, t.y + layout.height / 2f)
+         }
+         canvas.translate(t.x, t.y)
+-        layout.draw(canvas)
++        // Cached layouts are shared by the UI draw and the fold / export
++        // pipelines; StaticLayout.draw is not documented as thread-safe, so
++        // equal-content layouts (one shared instance) serialise here — the
++        // draw is microseconds, the lock is uncontended in practice.
++        synchronized(layout) { layout.draw(canvas) }
+         canvas.restore()
+     }
+ 
+@@ -662,9 +1038,15 @@ object PagePainter {
+      * per-range spans, paragraph alignment, text direction (Arabic + English
+      * mixed text is handled by the Unicode bidi algorithm of the platform) and
+      * line spacing. Everything stays a real, editable text object.
++     *
++     * v2.3.9: layouts are cached per element — StaticLayout.Builder.build()
++     * is one of the most expensive steps of a page re-record and it is pure
++     * (an unchanged TextDto always lays out identically). A cached layout
++     * owns a dedicated TextPaint so it can never be retroactively changed.
+      */
+     fun buildTextLayout(t: TextDto): StaticLayout {
+-        val tp = p.text
++        synchronized(textLayouts) { textLayouts[t]?.let { return it } }
++        val tp = TextPaint(TextPaint.ANTI_ALIAS_FLAG)
+         tp.color = t.color.toInt()
+         tp.textSize = t.size
+         tp.typeface = when (t.fontFamily) {
+@@ -685,7 +1067,7 @@ object PagePainter {
+             TextPresets.DIR_RTL -> TextDirectionHeuristics.RTL
+             else -> TextDirectionHeuristics.FIRSTSTRONG_LTR
+         }
+-        return StaticLayout.Builder.obtain(
++        val layout = StaticLayout.Builder.obtain(
+             spanned, 0, spanned.length,
+             tp, t.width.toInt().coerceAtLeast(8)
+         )
+@@ -693,6 +1075,11 @@ object PagePainter {
+             .setAlignment(alignment)
+             .setLineSpacing(0f, t.lineSpacing.coerceIn(0.8f, 3f))
+             .build()
++        synchronized(textLayouts) {
++            textLayouts[t] = layout
++            trimLRU(textLayouts, TEXT_LAYOUT_CACHE_MAX)
++        }
++        return layout
+     }
+ 
+     /** Spanned text with the element defaults and the per-range formatting. */
+diff --git a/app/src/main/java/com/nanote/app/ui/editor/EditorViewModel.kt b/app/src/main/java/com/nanote/app/ui/editor/EditorViewModel.kt
+index f3199bf..c6edf55 100644
+--- a/app/src/main/java/com/nanote/app/ui/editor/EditorViewModel.kt
++++ b/app/src/main/java/com/nanote/app/ui/editor/EditorViewModel.kt
+@@ -726,7 +726,13 @@ class EditorViewModel @Inject constructor(
+         if (last != null) {
+             val dx = point.x - last.x
+             val dy = point.y - last.y
+-            if (dx * dx + dy * dy < 0.04f) return
++            // v2.3.9: 0.6pt minimum spacing (page is 595pt wide — the old
++            // 0.2pt gate let almost every stylus event through, so a long
++            // handwriting stroke carried thousands of points; the Catmull-Rom
++            // smoothing makes 0.6pt spacing invisible while the stroke data,
++            // the per-frame live path rebuild and every later re-record shrink
++            // several-fold).
++            if (dx * dx + dy * dy < 0.36f) return
+         }
+         // Pressure Processing Engine: raw → normalize → threshold → curve →
+         // strength → width response, then EMA-smoothed against the previous
