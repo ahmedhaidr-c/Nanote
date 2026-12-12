@@ -25,8 +25,8 @@ android {
         applicationId = "com.nanote.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 29
-        versionName = "2.3.9"
+        versionCode = 30
+        versionName = "2.3.10"
         // The on-device translation engine (ML Kit) ships per-ABI native
         // libraries (~16 MB each). x86 / x86_64 only serve emulators — dropping
         // them halves the APK size while covering all physical devices.
@@ -148,16 +148,20 @@ dependencies {
 }
 
 // ---------------------------------------------------------------------------
-// v2.3.8 audit patches — applied from patches/ before compilation so the CI
-// build includes them without any workflow change. Idempotent: a patch that
+// Patch layer: source fixes ship as patches/*.patch and are applied here
+// before compilation (CI builds straight from this). Idempotent: a patch that
 // no longer applies (because it was already merged into the sources) is
-// detected with `git apply --check` and skipped.
+// detected with `git apply --check` and skipped. Applied in sorted name order
+// (v238 pair → v239_perf → v239b_notecanvas → v239c_marker) so the stack is
+// deterministic on every filesystem.
 // ---------------------------------------------------------------------------
 val applyV238AuditPatches = tasks.register("applyV238AuditPatches") {
     doLast {
         val patchesDir = rootProject.file("patches")
         if (!patchesDir.isDirectory) return@doLast
-        patchesDir.listFiles { f -> f.extension == "patch" }?.forEach { p ->
+        patchesDir.listFiles { f -> f.extension == "patch" }
+            ?.sortedBy { it.name }
+            ?.forEach { p ->
             val check = ProcessBuilder("git", "apply", "--check", "--unidiff-zero", p.absolutePath)
                 .directory(rootProject.file("."))
                 .redirectErrorStream(true)

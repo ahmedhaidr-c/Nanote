@@ -1,0 +1,214 @@
+diff --git a/app/src/main/java/com/nanote/app/ink/PagePainter.kt b/app/src/main/java/com/nanote/app/ink/PagePainter.kt
+index 566b459..03a3fbe 100644
+--- a/app/src/main/java/com/nanote/app/ink/PagePainter.kt
++++ b/app/src/main/java/com/nanote/app/ink/PagePainter.kt
+@@ -30,0 +31 @@ import kotlin.math.min
++import kotlin.math.sqrt
+@@ -162,0 +164,14 @@ object PagePainter {
++    /**
++     * Cached overlay of one appended highlighter (color, alpha) group: the
++     * merged marker region plus the ink / texts its true tint repaints,
++     * re-drawn clipped to the region so the append-only overlay stays
++     * pixel-identical to the folded page picture (see [drawAppendedStrokes]).
++     */
++    class MarkerOverlay(
++        internal val fingerprint: String,
++        val region: Path,
++        val repairFills: List<StrokeDto>,
++        val repairInk: List<StrokeDto>,
++        val repairTexts: List<TextDto>
++    )
++
+@@ -224,10 +239,19 @@ object PagePainter {
+-     * path). Non-highlighter strokes go through the shared per-stroke
+-     * picture cache — the pictures recorded here are exactly the ones the
+-     * fold will replay. Highlighters draw a flat translucent fill for the
+-     * brief overlay window: re-drawing the page base clipped to the marker
+-     * region (the committed multiply tint) would COVER older ink inside the
+-     * region until the fold lands, and the fold can lag behind by several
+-     * strokes on a dense page.
+-     * [regionCache] memoises highlighter regions by stroke id — the overlay
+-     * redraws every frame, and rebuilding a long marker region per frame
+-     * would reintroduce the quadratic cost.
++     * path).
++     *
++     * v2.3.10: highlighters render EXACTLY like the committed picture —
++     * one true multiply tint of the page base per (color, alpha) group, with
++     * the ink / texts the tint repaints re-drawn on top, clipped to the
++     * region. v2.3.9 drew a flat translucent fill per appended stroke, so
++     * every extra swipe over the same words stacked another translucent
++     * veil on top of the last — the text beneath dimmed away — until the
++     * background fold landed and merged the whole group into a single tint
++     * (the reported "highlight twice, the text disappears; keep going and
++     * it comes back"). The overlay is now pixel-identical to the fold, so
++     * overlapping swipes never stack and nothing flickers between pen-up
++     * and the fold.
++     *
++     * Non-highlighter strokes go through the shared per-stroke picture
++     * cache — the pictures recorded here are exactly the ones the fold
++     * will replay. [overlayCache] memoises each group's merged region +
++     * repair set across frames; the canvas clears it when a fold lands or
++     * the page re-records.
+@@ -238,0 +263,2 @@ object PagePainter {
++        fromIndex: Int,
++        texts: List<TextDto>,
+@@ -242 +268 @@ object PagePainter {
+-        regionCache: HashMap<String, Path>
++        overlayCache: HashMap<String, MarkerOverlay>
+@@ -244 +270,2 @@ object PagePainter {
+-        if (strokes.isEmpty()) return
++        if (fromIndex >= strokes.size) return
++        val appended = strokes.subList(fromIndex, strokes.size)
+@@ -246,9 +273,21 @@ object PagePainter {
+-        strokes.filter { it.isShapeFill }.forEach { drawCommittedStroke(canvas, it) }
+-        strokes.forEach { st ->
+-            if (st.isShapeFill) return@forEach
+-            if (st.tool == InkTool.HIGHLIGHTER) {
+-                val region = regionCache.getOrPut(st.id) { markerRegion(listOf(st)) ?: Path() }
+-                if (!region.isEmpty) {
+-                    p.fillShape.color = st.color.toInt()
+-                    p.fillShape.alpha = highlighterAlpha(st)
+-                    canvas.drawPath(region, p.fillShape)
++        appended.filter { it.isShapeFill }.forEach { drawCommittedStroke(canvas, it) }
++        val markers = appended.filter { !it.isShapeFill && it.tool == InkTool.HIGHLIGHTER }
++        if (markers.isNotEmpty()) {
++            val base = pageBase(page, bitmap, images, imageLoader)
++            markers
++                .groupBy { it.color to highlighterAlpha(it) }
++                .forEach { (key, group) ->
++                    val overlay = markerOverlay(
++                        page.id, key.first.toInt(), key.second,
++                        group, strokes, fromIndex, texts, overlayCache
++                    ) ?: return@forEach
++                    drawMarkerTint(canvas, overlay.region, key.first.toInt(), key.second, base)
++                    // The tint repainted the pristine base inside the region —
++                    // re-draw the ink and texts it covered, clipped to the
++                    // region, in the committed layer order (fills, ink, texts).
++                    val sc = canvas.save()
++                    canvas.clipPath(overlay.region)
++                    overlay.repairFills.forEach { drawCommittedStroke(canvas, it) }
++                    overlay.repairInk.forEach { drawCommittedStroke(canvas, it) }
++                    overlay.repairTexts.forEach { drawText(canvas, it) }
++                    canvas.restoreToCount(sc)
+@@ -256,2 +295,52 @@ object PagePainter {
+-            } else {
+-                drawCommittedStroke(canvas, st)
++        }
++        appended.forEach { st ->
++            if (!st.isShapeFill && st.tool != InkTool.HIGHLIGHTER) drawCommittedStroke(canvas, st)
++        }
++    }
++
++    /**
++     * Builds (or reuses) the merged marker region of one appended
++     * (color, alpha) group plus the set of ink / texts the tint will
++     * repaint over — the folded ink from the stale picture and the appended
++     * shape fills drawn just before the tint. Appended plain ink is NOT in
++     * the repair set: it is drawn after the tint, exactly like the
++     * committed layer order puts every ink stroke above every marker tint.
++     */
++    private fun markerOverlay(
++        pageId: String,
++        color: Int,
++        alpha: Int,
++        group: List<StrokeDto>,
++        allStrokes: List<StrokeDto>,
++        fromIndex: Int,
++        texts: List<TextDto>,
++        overlayCache: HashMap<String, MarkerOverlay>
++    ): MarkerOverlay? {
++        val key = "$pageId:$color:$alpha"
++        val fingerprint = "${allStrokes.size}:$fromIndex:${group.size}:" +
++            "${group.firstOrNull()?.id}:${group.lastOrNull()?.id}"
++        overlayCache[key]?.let { if (it.fingerprint == fingerprint) return it }
++        var region: Path? = null
++        group.forEach { st ->
++            val foot = markerFootprint(st) ?: return@forEach
++            region = unionInto(region, foot)
++        }
++        val merged = region ?: run {
++            // Degenerate group (no stroke has a footprint): nothing to draw.
++            overlayCache.remove(key)
++            return null
++        }
++        val bounds = RectF()
++        merged.computeBounds(bounds, true)
++        val repairFills = ArrayList<StrokeDto>()
++        val repairInk = ArrayList<StrokeDto>()
++        allStrokes.forEachIndexed { i, st ->
++            if (st.tool == InkTool.HIGHLIGHTER) return@forEachIndexed
++            if (i >= fromIndex && !st.isShapeFill) return@forEachIndexed
++            val sp = strokePic(st)
++            val r = sp.ox + sp.picture.width.toFloat()
++            val b = sp.oy + sp.picture.height.toFloat()
++            if (r >= bounds.left && sp.ox <= bounds.right &&
++                b >= bounds.top && sp.oy <= bounds.bottom
++            ) {
++                if (st.isShapeFill) repairFills += st else repairInk += st
++            }
++        }
+@@ -259,0 +349,26 @@ object PagePainter {
++        val repairTexts = texts.filter { textMayIntersect(it, bounds) }
++        val overlay = MarkerOverlay(fingerprint, merged, repairFills, repairInk, repairTexts)
++        overlayCache[key] = overlay
++        return overlay
++    }
++
++    /**
++     * Conservative text-box vs region-bounds test. A false positive is
++     * merely a no-op re-draw (the repair draws clipped to the region), so
++     * rotated boxes use their circumscribed square.
++     */
++    private fun textMayIntersect(t: TextDto, b: RectF): Boolean {
++        val m = measureText(t)
++        val w = m[0]
++        val h = m[1]
++        if (w <= 0f || h <= 0f) return false
++        return if (t.rotation == 0f) {
++            t.x + w >= b.left && t.x <= b.right &&
++                t.y + h >= b.top && t.y <= b.bottom
++        } else {
++            val cx = t.x + w / 2f
++            val cy = t.y + h / 2f
++            val r = sqrt(w * w + h * h) / 2f
++            cx + r >= b.left && cx - r <= b.right &&
++                cy + r >= b.top && cy - r <= b.bottom
++        }
++    }
+diff --git a/app/src/main/java/com/nanote/app/ui/editor/NoteCanvas.kt b/app/src/main/java/com/nanote/app/ui/editor/NoteCanvas.kt
+index 1c00aa6..4e1055f 100644
+--- a/app/src/main/java/com/nanote/app/ui/editor/NoteCanvas.kt
++++ b/app/src/main/java/com/nanote/app/ui/editor/NoteCanvas.kt
+@@ -353,4 +353,4 @@ fun NoteCanvas(
+-    // Highlighter regions of the append-only overlay strokes (they redraw
+-    // every frame while the overlay lives; rebuilding a long marker region
+-    // per frame would reintroduce the quadratic cost).
+-    val deltaRegions = remember { HashMap<String, android.graphics.Path>() }
++    // Highlighter overlays of the append-only strokes: merged (color, alpha)
++    // marker regions plus the ink their true tint repaints, rebuilt only when
++    // the appended set changes and cleared when a fold / re-record lands.
++    val markerOverlays = remember { HashMap<String, PagePainter.MarkerOverlay>() }
+@@ -381 +381 @@ fun NoteCanvas(
+-                deltaRegions.clear()
++                markerOverlays.clear()
+@@ -1191 +1191 @@ fun NoteCanvas(
+-                                content.strokes.subList(stale.strokeCount, content.strokes.size),
++                                content.strokes, stale.strokeCount, content.texts,
+@@ -1193 +1193 @@ fun NoteCanvas(
+-                                { rel -> cb.value.imageDecoder(rel) }, deltaRegions
++                                { rel -> cb.value.imageDecoder(rel) }, markerOverlays
+@@ -1198,2 +1198,9 @@ fun NoteCanvas(
+-                        // into the picture once they start piling up.
+-                        if (content.strokes.size - stale.strokeCount >= 8) {
++                        // into the picture once they start piling up — and
++                        // right after any highlighter commit, so the (correct
++                        // but costlier) marker overlay lives only the few
++                        // frames the background fold needs to land.
++                        val appendedCount = content.strokes.size - stale.strokeCount
++                        val hasAppendedHighlighter = content.strokes
++                            .subList(stale.strokeCount, content.strokes.size)
++                            .any { it.tool == InkTool.HIGHLIGHTER }
++                        if (appendedCount >= 8 || hasAppendedHighlighter) {
+@@ -1225 +1232 @@ fun NoteCanvas(
+-                        deltaRegions.clear()
++                        markerOverlays.clear()
