@@ -295,8 +295,16 @@ class QuestionGenerator(private val dictionary: MedicalDictionary) {
         val arabic = ar(fact)
         if (fact.type == FactType.NUMERIC) {
             val src = fact.source.text
-            val numMatch = SentenceAnalyzer.NumericPatterns.NUM_UNIT.find(src) ?: return null
-            val blanked = src.replaceRange(numMatch.range, "______")
+            // v2.3.8: blank the fact's own value when it appears verbatim in the
+            // sentence — NUM_UNIT used to blank the first (possibly unrelated)
+            // number in the sentence, so the "answer" wasn't even clozed out.
+            val ansIdx = src.indexOf(fact.statement)
+            val blanked =
+                if (ansIdx >= 0) src.replaceRange(ansIdx, ansIdx + fact.statement.length, "______").toString()
+                else {
+                    val numMatch = SentenceAnalyzer.NumericPatterns.NUM_UNIT.find(src) ?: return null
+                    src.replaceRange(numMatch.range, "______").toString()
+                }
             if (blanked.length > 220) return null
             val d = distractors.build(fact.statement, fact, all, blanked)
             if (d.options.size < 3) return null
