@@ -77,6 +77,7 @@ import com.nanote.app.data.ThemeMode
 import com.nanote.app.util.AiApps
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -90,7 +91,9 @@ class SettingsEditorViewModel @Inject constructor(
     val stylus = repo.stylusSettings.stateIn(viewModelScope, SharingStarted.Eagerly, com.nanote.app.data.StylusSettings())
 
     fun setEditorPref(transform: (com.nanote.app.data.EditorPrefs) -> com.nanote.app.data.EditorPrefs) =
-        viewModelScope.launch { repo.setEditorPrefsValue(transform(editorPrefs.value)) }
+        // v2.3.8: apply the transform inside the DataStore edit — the old snapshot
+        // read could overwrite a value another writer had just changed.
+        viewModelScope.launch { repo.updateEditorPrefs(transform) }
 
     fun setStylus(transform: (com.nanote.app.data.StylusSettings) -> com.nanote.app.data.StylusSettings) =
         viewModelScope.launch {
@@ -121,7 +124,8 @@ class SettingsEditorViewModel @Inject constructor(
     }
     fun setAiApp(pkg: String) = viewModelScope.launch { repo.setAiAppPackage(pkg) }
     fun setPenSize(size: Float) = viewModelScope.launch {
-        repo.setDefaultPen(0xFF1E63E0, size)
+        // v2.3.8: keep the pen colour the user picked instead of resetting it to a hard-coded one.
+        repo.setDefaultPen(repo.settings.first().defaultPenColor, size)
     }
 }
 
@@ -379,10 +383,13 @@ fun SettingsScreen(
                 onClick = { vm.setAiApp("") }
             )
             AiApps.KNOWN.forEach { app ->
-                val installed = runCatching {
-                    context.packageManager.getPackageInfo(app.pkg, 0)
-                    true
-                }.getOrDefault(false)
+                // v2.3.8: cache the PackageManager lookup per package instead of querying on every recomposition.
+                val installed = remember(app.pkg) {
+                    runCatching {
+                        context.packageManager.getPackageInfo(app.pkg, 0)
+                        true
+                    }.getOrDefault(false)
+                }
                 AiAppRow(
                     label = app.label,
                     installed = installed,
@@ -429,14 +436,20 @@ fun SettingsScreen(
                     FilterChip(selected = editorPrefs.transition == t, onClick = { vm.setEditorPref { it.copy(transition = t) } }, label = { Text(stringResource(when (t) { "INSTANT" -> R.string.transition_instant; "FADE" -> R.string.transition_fade; "FLIP" -> R.string.transition_flip; else -> R.string.transition_slide })) })
                 }
             }
+            // v2.3.8: commit the duration when the drag ends — clamped to the slider range.
+            var dragMs by remember { mutableStateOf<Float?>(null) }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(stringResource(R.string.transition_duration), Modifier.width(140.dp))
                 Slider(
-                    value = editorPrefs.transitionMs.toFloat(),
-                    onValueChange = { vm.setEditorPref { p -> p.copy(transitionMs = it.toInt()) } },
+                    value = dragMs ?: editorPrefs.transitionMs.toFloat(),
+                    onValueChange = { dragMs = it },
+                    onValueChangeFinished = {
+                        dragMs?.let { v -> vm.setEditorPref { p -> p.copy(transitionMs = v.toInt().coerceIn(90, 800)) } }
+                        dragMs = null
+                    },
                     valueRange = 90f..800f
                 )
-                Text("${editorPrefs.transitionMs}", Modifier.width(44.dp), style = MaterialTheme.typography.labelMedium)
+                Text("${dragMs?.toInt() ?: editorPrefs.transitionMs}", Modifier.width(44.dp), style = MaterialTheme.typography.labelMedium)
             }
             SwitchRow(
                 title = stringResource(R.string.quick_nav),
@@ -599,4 +612,3 @@ private fun SwitchRow(
         Switch(checked = checked, onCheckedChange = onChange, enabled = enabled)
     }
 }
-
