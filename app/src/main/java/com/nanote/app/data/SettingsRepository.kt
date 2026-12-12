@@ -1,8 +1,10 @@
 package com.nanote.app.data
 
 import android.content.Context
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -20,7 +22,14 @@ import kotlinx.serialization.json.Json
 import javax.inject.Inject
 import javax.inject.Singleton
 
-private val Context.dataStore by preferencesDataStore(name = "nanote_settings")
+// v2.3.8: a corrupt preferences file (interrupted write, full disk) used to
+// throw CorruptionException into every collector on every launch — an
+// unrecoverable crash loop that only a "clear data" could fix. The handler
+// resets the file to empty preferences instead: the app opens with defaults.
+private val Context.dataStore by preferencesDataStore(
+    name = "nanote_settings",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() }
+)
 
 enum class ThemeMode { SYSTEM, LIGHT, DARK }
 
@@ -359,6 +368,21 @@ class SettingsRepository @Inject constructor(
         context.dataStore.edit { it[Keys.STYLUS_SETTINGS] = encoded }
     }
 
+    /**
+     * v2.3.8: transform-based write, evaluated INSIDE the DataStore edit.
+     * The stylus sliders/toggles used to read a lagging stateIn snapshot and
+     * write the whole blob — two quick adjustments could resurrect the old
+     * value of the first one. This always transforms the latest persisted state.
+     */
+    suspend fun updateStylusSettings(transform: (StylusSettings) -> StylusSettings) {
+        context.dataStore.edit { p ->
+            val raw = p[Keys.STYLUS_SETTINGS]
+            val cur = if (raw.isNullOrBlank()) StylusSettings()
+            else runCatching { json.decodeFromString<StylusSettings>(raw) }.getOrDefault(StylusSettings())
+            p[Keys.STYLUS_SETTINGS] = json.encodeToString(transform(cur))
+        }
+    }
+
     val editorPrefs: Flow<EditorPrefs> = context.dataStore.data.map { p ->
         val raw = p[Keys.EDITOR_PREFS]
         if (raw.isNullOrBlank()) EditorPrefs()
@@ -466,6 +490,22 @@ class SettingsRepository @Inject constructor(
     suspend fun setEditorPrefsValue(value: EditorPrefs) {
         val encoded = json.encodeToString(value)
         context.dataStore.edit { it[Keys.EDITOR_PREFS] = encoded }
+    }
+
+    /**
+     * v2.3.8: read-modify-write INSIDE the DataStore edit. Writing a blob
+     * built from a lagging stateIn snapshot could silently resurrect the old
+     * value of a field another writer had just changed (two quick toggles:
+     * the second write reverted the first). The transform always sees the
+     * latest persisted state.
+     */
+    suspend fun updateEditorPrefs(transform: (EditorPrefs) -> EditorPrefs) {
+        context.dataStore.edit { p ->
+            val raw = p[Keys.EDITOR_PREFS]
+            val cur = if (raw.isNullOrBlank()) EditorPrefs()
+            else runCatching { json.decodeFromString<EditorPrefs>(raw) }.getOrDefault(EditorPrefs())
+            p[Keys.EDITOR_PREFS] = json.encodeToString(transform(cur))
+        }
     }
 
     suspend fun setAiAppPackage(pkg: String) {

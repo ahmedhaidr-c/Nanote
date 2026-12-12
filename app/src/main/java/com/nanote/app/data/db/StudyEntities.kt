@@ -131,6 +131,11 @@ interface StudyDeckDao {
     @Query("SELECT * FROM study_decks WHERE id = :id")
     suspend fun byId(id: Long): StudyDeckEntity?
 
+    /** v2.3.8: reactive single-deck row — a rename is reflected live in the
+     *  browse screen (the old one-shot query kept the stale title). */
+    @Query("SELECT * FROM study_decks WHERE id = :id")
+    fun observeById(id: Long): Flow<StudyDeckEntity?>
+
     @Query("SELECT COUNT(*) FROM study_decks")
     suspend fun count(): Int
 
@@ -163,7 +168,7 @@ interface StudyCardDao {
 
     @Query(
         "SELECT * FROM study_cards WHERE deckId = :deckId AND kind = 'FLASHCARD' AND suspended = 0 " +
-            "AND (dueAt <= :now OR repetitions = 0) ORDER BY dueAt ASC LIMIT :limit"
+            "AND dueAt <= :now ORDER BY dueAt ASC LIMIT :limit"
     )
     suspend fun dueFlashcards(deckId: Long, now: Long, limit: Int): List<StudyCardEntity>
 

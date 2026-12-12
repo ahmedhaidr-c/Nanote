@@ -12,8 +12,10 @@ import java.util.Date
 import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 
 /**
  * Evidence engine for the "app exits by itself" reports.
@@ -114,7 +116,12 @@ class CrashReporter @Inject constructor(
             // (and process death) still happens — we only record, never hide.
             previous?.uncaughtException(thread, throwable)
         }
-        startupForensics()
+        // v2.3.8: the forensics scan (ledger read/delete + log listing) is
+        // disk IO — it used to run synchronously in Application.onCreate on
+        // the cold-start critical path. The report is published into the
+        // StateFlow from IO; the dialog appears when it arrives.
+        CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
+            .launch { runCatching { startupForensics() } }
     }
 
     /**
