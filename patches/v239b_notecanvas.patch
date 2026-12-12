@@ -193,7 +193,7 @@ index 4989732..1c00aa6 100644
 +                            c.nativeCanvas.drawPicture(cached!!.picture)
 +                            c.nativeCanvas.restore()
 +                        }
-                     }
++                    }
 -                    val picture = PagePainter.recordPagePicture(
 -                        page, content, state.bitmaps[page.id]
 -                    ) { rel -> cb.value.imageDecoder(rel) }
@@ -249,6 +249,6 @@ index 4989732..1c00aa6 100644
 +                            // long highlighter swipe no longer recomputes its
 +                            // whole outline on every pointer move.
 +                            PagePainter.drawStroke(c.nativeCanvas, ls, base, liveMarkerRegion)
-                            c.nativeCanvas.restore()
-                        }
-                    }
+                             c.nativeCanvas.restore()
+                         }
+                     }
