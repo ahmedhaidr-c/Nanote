@@ -311,8 +311,12 @@ object StylusInputMonitor {
         for (id in InputDevice.getDeviceIds()) {
             val d = InputDevice.getDevice(id) ?: continue
             val stylusBit: Int = InputDevice.SOURCE_STYLUS
-            val touchBit: Int = InputDevice.SOURCE_TOUCHSCREEN
-            if (d.sources and stylusBit != 0 || d.sources and touchBit != 0) out.add(d)
+            // v2.3.8: audit fix — every built-in touchscreen also reported the
+            // touch source, flooding the diagnostics list with finger
+            // digitizers. A touch source now only counts when the device is
+            // external (e.g. a USB/BLE drawing tablet).
+            val externalTouch = d.sources and InputDevice.SOURCE_TOUCHSCREEN != 0 && d.isExternal
+            if (d.sources and stylusBit != 0 || externalTouch) out.add(d)
         }
         return out
     }

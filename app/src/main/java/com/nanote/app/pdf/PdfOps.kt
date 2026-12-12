@@ -16,8 +16,11 @@ import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
 import com.tom_roush.pdfbox.pdmodel.graphics.image.LosslessFactory
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileOutputStream
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -37,6 +40,12 @@ class PdfOps @Inject constructor(
     private val noteStore: NoteStore,
     private val renderManager: PdfRenderManager
 ) {
+    /**
+     * v2.3.8: serializes every export — two overlapping exports (e.g. sharing
+     * a multi-selection while another export is still running) used to
+     * interleave their writes and could corrupt the output PDF.
+     */
+    private val exportMutex = Mutex()
 
     /** Returns page count and the point-size of every page of [file]. */
     suspend fun inspectPdf(file: File): Pair<Int, List<Pair<Float, Float>>> =
@@ -55,38 +64,67 @@ class PdfOps @Inject constructor(
         pdfPath: File?,
         outDir: File
     ): File = withContext(Dispatchers.IO) {
-        outDir.mkdirs()
-        val safe = title.replace(Regex("[^A-Za-z0-9 ._\\-\\u0600-\\u06FF]"), "_").ifBlank { "notebook" }
-        val out = File(outDir, "$safe.pdf")
-
-        if (pdfPath != null && pdfPath.exists()) {
-            exportAnnotatedPdf(notebookId, pdfPath, pages, contents, out)
-        } else {
-            val doc = PdfDocument()
+        exportMutex.withLock {
+            outDir.mkdirs()
+            val safe = title.replace(Regex("[^A-Za-z0-9 ._\\-\\u0600-\\u06FF]"), "_").ifBlank { "notebook" }
+            // v2.3.8: never overwrite an existing export — pick a free name
+            // (name.pdf, name-2.pdf, …) instead of clobbering the old file.
+            var out = File(outDir, "$safe.pdf")
+            var n = 2
+            while (out.exists() && n < 99) {
+                out = File(outDir, "$safe-$n.pdf")
+                n++
+            }
+            // v2.3.8: write to a unique temp file and rename it into place at
+            // the very end — a crash or cancel mid-export can never leave a
+            // truncated PDF under the final name.
+            val tmp = File(outDir, "tmp-export-${System.nanoTime()}.pdf")
             try {
-                pages.forEachIndexed { i, page ->
-                    val content = contents[page.id] ?: PageContentDto.EMPTY
-                    val info = PdfDocument.PageInfo.Builder(
-                        page.width.toInt().coerceAtLeast(50),
-                        page.height.toInt().coerceAtLeast(50),
-                        i + 1
-                    ).create()
-                    val p = doc.startPage(info)
-                    // The platform PDF canvas is a software recorder: highlighters are
-                    // flattened as a flat translucent region (no page base to tint).
-                    PagePainter.drawPageContent(
-                        p.canvas, page, content,
-                        imageLoader = { rel -> noteStore.decodeImage(notebookId, rel) },
-                        base = null
-                    )
-                    doc.finishPage(p)
+                if (pdfPath != null && pdfPath.exists()) {
+                    exportAnnotatedPdf(notebookId, pdfPath, pages, contents, tmp)
+                } else {
+                    val doc = PdfDocument()
+                    try {
+                        pages.forEachIndexed { i, page ->
+                            val content = contents[page.id] ?: PageContentDto.EMPTY
+                            val info = PdfDocument.PageInfo.Builder(
+                                page.width.toInt().coerceAtLeast(50),
+                                page.height.toInt().coerceAtLeast(50),
+                                i + 1
+                            ).create()
+                            val p = doc.startPage(info)
+                            // The platform PDF canvas is a software recorder: highlighters are
+                            // flattened as a flat translucent region (no page base to tint).
+                            PagePainter.drawPageContent(
+                                p.canvas, page, content,
+                                imageLoader = { rel -> noteStore.decodeImage(notebookId, rel) },
+                                base = null
+                            )
+                            doc.finishPage(p)
+                        }
+                        // v2.3.8: fsync before the rename so the published file
+                        // is fully flushed to disk.
+                        FileOutputStream(tmp).use { os ->
+                            doc.writeTo(os)
+                            os.fd.sync()
+                        }
+                    } finally {
+                        doc.close()
+                    }
                 }
-                out.outputStream().use { os -> doc.writeTo(os) }
-            } finally {
-                doc.close()
+                // v2.3.8: atomic publish — rename, falling back to a copy when
+                // the two paths sit on different filesystems.
+                if (!tmp.renameTo(out)) {
+                    tmp.copyTo(out, overwrite = true)
+                    tmp.delete()
+                }
+                out
+            } catch (t: Throwable) {
+                // v2.3.8: never leave temp garbage behind on a failed export.
+                tmp.delete()
+                throw t
             }
         }
-        out
     }
 
     suspend fun exportPagePng(
