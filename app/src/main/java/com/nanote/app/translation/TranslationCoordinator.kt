@@ -74,10 +74,15 @@ class TranslationCoordinator @Inject constructor(
         confirmOnline.value = false
         val text = pendingText
         if (text != null) {
+            // v2.3.8: snapshot the pending languages before launching — a new
+            // request could overwrite them while the coroutine is still starting,
+            // sending the old text with the NEW language pair.
+            val src = pendingSource
+            val tgt = pendingTarget
             scope.launch {
                 val settings = store.settings.first().copy(confirmOnline = false)
                 val dictionary = store.dictionary.first()
-                engine.translate(text, settings, dictionary, pendingSource, pendingTarget) { s ->
+                engine.translate(text, settings, dictionary, src, tgt) { s ->
                     state.value = s
                 }
             }

@@ -1,6 +1,7 @@
 package com.nanote.app.pdf
 
 import android.content.Context
+import com.nanote.app.util.runCatchingCancellable
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.text.PDFTextStripper
@@ -65,7 +66,14 @@ class PdfTextExtractor @Inject constructor(
             mutex.withLock {
                 cache[key]?.let { return@withLock it }
             }
-            val words = runCatching { extractLocked(file, pageIndex) }.getOrDefault(emptyList())
+            // v2.3.8: cancellation-safe extraction — plain runCatching swallowed
+            // the CancellationException of a cancelled selection, reporting it
+            // as an empty page.
+            val words = runCatchingCancellable { extractLocked(file, pageIndex) }.getOrDefault(emptyList())
+            // v2.3.8: never cache the empty result (failed extraction or blank
+            // page) — it used to poison the cache permanently and the page
+            // could never recover without a restart.
+            if (words.isEmpty()) return@withContext words
             mutex.withLock { cache[key] = words }
             words
         }

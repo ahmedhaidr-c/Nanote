@@ -9,6 +9,7 @@ import com.google.mlkit.nl.translate.TranslatorOptions
 import com.nanote.app.translation.TranslationOutcome
 import com.nanote.app.translation.TranslationProvider
 import com.nanote.app.translation.TranslationProviderId
+import com.nanote.app.util.runCatchingCancellable
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.tasks.await
 import javax.inject.Inject
@@ -76,7 +77,10 @@ class MlKitProvider @Inject constructor(
     }
 
     /** On-device language identification (used for auto-detect). */
-    suspend fun detectLanguage(text: String): String? = runCatching {
+    // v2.3.8: runCatchingCancellable — plain runCatching swallowed
+    // CancellationException, so cancelling the identification left the
+    // popup reporting a bogus "detection failed" error.
+    suspend fun detectLanguage(text: String): String? = runCatchingCancellable {
         val client = LanguageIdentification.getClient()
         try {
             client.identifyLanguage(text).await().takeIf { it != "und" }

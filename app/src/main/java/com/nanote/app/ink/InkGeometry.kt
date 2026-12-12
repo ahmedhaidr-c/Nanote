@@ -61,15 +61,52 @@ object InkGeometry {
         if (pts.isEmpty()) return Float.MAX_VALUE
         // Filled shape interiors are hit anywhere inside their polygon.
         if (stroke.isShapeFill && pts.size >= 3 && polygonContains(pts, x, y)) return 0f
+        // v2.3.8: track the bounding box while sampling the vertices — the
+        // exact segment distance below is only needed inside it.
+        var minX = Float.MAX_VALUE
+        var maxX = -Float.MAX_VALUE
+        var minY = Float.MAX_VALUE
+        var maxY = -Float.MAX_VALUE
         var minDist = Float.MAX_VALUE
         var i = 0
         while (i < pts.size) {
-            val d = distance(x, y, pts[i].x, pts[i].y)
+            val p = pts[i]
+            if (p.x < minX) minX = p.x
+            if (p.x > maxX) maxX = p.x
+            if (p.y < minY) minY = p.y
+            if (p.y > maxY) maxY = p.y
+            val d = distance(x, y, p.x, p.y)
             if (d < minDist) minDist = d
             if (minDist < 0.5f) return minDist
             i += step
         }
-        return minDist
+        // v2.3.8: bounding-box rejection — a point clearly outside the stroke
+        // (padded by its size) can never be closer than the sampled vertices.
+        val size = stroke.size
+        if (x < minX - size || x > maxX + size || y < minY - size || y > maxY + size) return minDist
+        // v2.3.8: fine pass — the true distance to the drawn polyline, not
+        // just to its (sub-sampled) vertices.
+        var best = minDist
+        for (j in 1 until pts.size) {
+            val a = pts[j - 1]
+            val b = pts[j]
+            val d = distanceToSegment(x, y, a.x, a.y, b.x, b.y)
+            if (d < best) best = d
+            if (best < 0.5f) return best
+        }
+        return best
+    }
+
+    /** v2.3.8: exact distance from a point to the segment (ax,ay)-(bx,by). */
+    private fun distanceToSegment(px: Float, py: Float, ax: Float, ay: Float, bx: Float, by: Float): Float {
+        val dx = bx - ax
+        val dy = by - ay
+        val len2 = dx * dx + dy * dy
+        if (len2 < 1e-4f) return distance(px, py, ax, ay)
+        var t = ((px - ax) * dx + (py - ay) * dy) / len2
+        if (t < 0f) t = 0f
+        if (t > 1f) t = 1f
+        return distance(px, py, ax + dx * t, ay + dy * t)
     }
 
     fun polygonContains(polygon: List<InkPoint>, x: Float, y: Float): Boolean {
@@ -103,20 +140,50 @@ object InkGeometry {
             if (it.y > maxY) maxY = it.y
         }
         if (polygonContains(polygon, (minX + maxX) / 2f, (minY + maxY) / 2f)) return true
-        var i = 0
-        while (i < pts.size) {
-            if (polygonContains(polygon, pts[i].x, pts[i].y)) return true
-            i += 5
+        // v2.3.8: test EVERY stroke point — the old every-5th sampling missed
+        // short strokes whose sampled points fell outside the lasso.
+        for (p in pts) {
+            if (polygonContains(polygon, p.x, p.y)) return true
+        }
+        // v2.3.8: a stroke that merely crosses the lasso boundary selects too
+        // — test every stroke segment against every lasso edge.
+        for (i in 1 until pts.size) {
+            for (j in polygon.indices) {
+                val a = polygon[j]
+                val b = polygon[(j + 1) % polygon.size]
+                if (segmentsIntersect(pts[i - 1].x, pts[i - 1].y, pts[i].x, pts[i].y, a.x, a.y, b.x, b.y)) return true
+            }
         }
         // A filled shape is also selected when the lasso is drawn inside it.
         if (stroke.isShapeFill) {
-            i = 0
+            var i = 0
             while (i < polygon.size) {
                 val p = polygon[i]
                 if (p.x >= minX && p.x <= maxX && p.y >= minY && p.y <= maxY &&
                     polygonContains(pts, p.x, p.y)
                 ) return true
                 i += 3
+            }
+        }
+        return false
+    }
+
+    /** v2.3.8: proper segment–segment intersection test (collinear included). */
+    private fun segmentsIntersect(ax: Float, ay: Float, bx: Float, by: Float, cx: Float, cy: Float, dx: Float, dy: Float): Boolean {
+        fun orient(x1: Float, y1: Float, x2: Float, y2: Float, x3: Float, y3: Float): Float =
+            (x2 - x1) * (y3 - y1) - (y2 - y1) * (x3 - x1)
+        val o1 = orient(ax, ay, bx, by, cx, cy)
+        val o2 = orient(ax, ay, bx, by, dx, dy)
+        val o3 = orient(cx, cy, dx, dy, ax, ay)
+        val o4 = orient(cx, cy, dx, dy, bx, by)
+        if (o1 == 0f && o2 == 0f) {
+            // Collinear: overlapping ranges?
+            return max(ax, bx) >= min(cx, dx) && max(cx, dx) >= min(ax, bx) &&
+                max(ay, by) >= min(cy, dy) && max(cy, dy) >= min(ay, by)
+        }
+        if ((o1 > 0f) != (o2 > 0f)) {
+            if ((o3 > 0f) != (o4 > 0f)) {
+                return true
             }
         }
         return false
