@@ -95,13 +95,16 @@ class StylusSettingsViewModel @Inject constructor(
      */
     fun update(transform: (StylusSettings) -> StylusSettings) {
         viewModelScope.launch {
-            val current = settings.value
-            val next = transform(current)
-            if (next == current) return@launch
-            val detached = if (next.profile == current.profile && current.profile != "CUSTOM") {
-                next.copy(profile = "CUSTOM")
-            } else next
-            repo.setStylusSettings(detached)
+            // v2.3.8: read-modify-write inside the DataStore edit — a lagging
+            // stateIn snapshot could otherwise resurrect an older value.
+            repo.updateStylusSettings { current ->
+                val next = transform(current)
+                when {
+                    next == current -> current
+                    next.profile != current.profile || current.profile == "CUSTOM" -> next
+                    else -> next.copy(profile = "CUSTOM")
+                }
+            }
         }
     }
 
@@ -481,16 +484,28 @@ private fun HintText(text: String) {
 
 @Composable
 private fun LabelSlider(label: String, value: Float, range: ClosedFloatingPointRange<Float>, onChange: (Float) -> Unit) {
+    // v2.3.8: commit on drag end only — one write per interaction instead of one per frame.
+    var dragValue by remember { mutableStateOf<Float?>(null) }
+    val shown = dragValue ?: value
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
             Text(
-                if (value >= 10f) "%.0f".format(value) else "%.2f".format(value),
+                if (shown >= 10f) "%.0f".format(shown) else "%.2f".format(shown),
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.primary
             )
         }
-        Slider(value = value, onValueChange = onChange, valueRange = range, modifier = Modifier.fillMaxWidth())
+        Slider(
+            value = shown,
+            onValueChange = { dragValue = it },
+            onValueChangeFinished = {
+                dragValue?.let(onChange)
+                dragValue = null
+            },
+            valueRange = range,
+            modifier = Modifier.fillMaxWidth()
+        )
     }
 }
 
