@@ -251,7 +251,14 @@ object TextPipeline {
         if (t.contains(" — ") && t.split(" — ").all { it.length <= 50 }) return true
         if (t.endsWith(":") && t.length <= 60) return true
         // Numbered heading "1. Introduction"
-        if (Regex("^\\d{1,2}[.)]\\s+\\S").containsMatchIn(t) && !t.contains(" is ") && !t.contains(" are ")) return true
+        // v2.3.8: require title-ish casing of the text after the number —
+        // numbered-list SENTENCES ("3. the dose is...") are not headings.
+        val numHeading = Regex("^(\\d{1,2}[.)])\\s+(\\S.*)$").find(t)
+        if (numHeading != null && !t.contains(" is ") && !t.contains(" are ")) {
+            val headWords = numHeading.groupValues[2].trim().split(Regex("\\s+"))
+            val caps = headWords.count { w -> w.isNotEmpty() && w[0].isUpperCase() }
+            if (headWords.isNotEmpty() && caps * 100 >= headWords.size * 80) return true
+        }
         // ALL CAPS fragments (≤6 words)
         val words = t.split(Regex("\\s+"))
         if (words.size <= 7 && t.length > 3) {
