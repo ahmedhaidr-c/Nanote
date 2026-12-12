@@ -1,4 +1,6 @@
 import java.io.FileInputStream
+import java.security.MessageDigest
+import java.util.Base64
 import java.util.Properties
 
 plugins {
@@ -154,11 +156,31 @@ dependencies {
 // detected with `git apply --check` and skipped. Applied in sorted name order
 // (v238 pair → v239_perf → v239b_notecanvas → v239c_marker) so the stack is
 // deterministic on every filesystem.
+//
+// v2.3.10: patches may be transported as base64 sidecars (*.patch.b64) — a
+// raw .patch payload was corrupted once in transit. Each sidecar is decoded
+// to its sibling .patch and its SHA-256 verified against the constant below,
+// so a corrupted transport fails the build LOUDLY instead of leaving a
+// silently-skipped patch.
 // ---------------------------------------------------------------------------
+
+/** SHA-256 of patches/v239c_marker.patch (v2.3.10 highlighter overlay fix). */
+val v239cMarkerSha = "21adb8fc54cbc11ff2ee953cdfe9dfcb563e2c5cb47ff1c243b6f4d51f60cd4c"
+
 val applyV238AuditPatches = tasks.register("applyV238AuditPatches") {
     doLast {
         val patchesDir = rootProject.file("patches")
         if (!patchesDir.isDirectory) return@doLast
+        patchesDir.listFiles { f -> f.name.endsWith(".patch.b64") }?.forEach { b64 ->
+            val target = File(patchesDir, b64.name.removeSuffix(".b64"))
+            val bytes = Base64.getDecoder()
+                .decode(b64.readText().filterNot { it.isWhitespace() })
+            val sha = MessageDigest.getInstance("SHA-256")
+                .digest(bytes).joinToString("") { "%02x".format(it) }
+            if (sha != v239cMarkerSha) throw GradleException("patch checksum mismatch: ${b64.name}")
+            target.writeBytes(bytes)
+            logger.lifecycle("decoded + verified patch: ${target.name}")
+        }
         patchesDir.listFiles { f -> f.extension == "patch" }
             ?.sortedBy { it.name }
             ?.forEach { p ->
