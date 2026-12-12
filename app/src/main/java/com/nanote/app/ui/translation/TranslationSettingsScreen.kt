@@ -184,7 +184,7 @@ class TranslationSettingsViewModel @Inject constructor(
     }
 
     fun exportDictionary(): String =
-        dictionary.value.joinToString("\n") { "${it.term} = ${it.translation}${if (it.note.isNotBlank()) " | ${it.note}" else "}" }
+        dictionary.value.joinToString("\n") { "${it.term} = ${it.translation}${if (it.note.isNotBlank()) " | ${it.note}" else ""}" }
 }
 
 // -----------------------------------------------------------------------------
@@ -656,7 +656,7 @@ private fun LanguageDropdown(selected: String, offered: List<com.nanote.app.tran
     Box {
         AssistChip(
             onClick = { open = true },
-            label = { Text("${lang?.englishName ?: selected} — ${lang?.nativeName ?: "}") }
+            label = { Text("${lang?.englishName ?: selected} — ${lang?.nativeName ?: ""}") }
         )
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             offered.forEach { l ->

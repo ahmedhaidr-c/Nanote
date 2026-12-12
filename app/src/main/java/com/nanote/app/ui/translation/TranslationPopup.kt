@@ -387,7 +387,7 @@ private fun LanguageChip(
             ) {
                 Text(
                     if (tag == "auto") stringResource(R.string.translation_auto)
-                    else "${Languages.nameOf(tag)}${if (Languages.isRtl(tag)) " • RTL" else "}",
+                    else "${Languages.nameOf(tag)}${if (Languages.isRtl(tag)) " • RTL" else ""}",
                     style = MaterialTheme.typography.labelMedium,
                     maxLines = 1,
                     textAlign = TextAlign.Center,
