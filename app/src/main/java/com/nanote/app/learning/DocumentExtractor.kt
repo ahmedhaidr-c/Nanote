@@ -20,6 +20,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.InputStream
 import java.util.zip.ZipInputStream
@@ -27,6 +28,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.coroutineContext
 import kotlin.math.abs
+import org.xmlpull.v1.XmlPullParser
 
 /**
  * Document Text Extraction engine — the single entry point for every study
@@ -278,7 +280,10 @@ class DocumentExtractor @Inject constructor(
     /** word/document.xml → paragraphs; Word headings are preserved with ":" */
     private fun extractDocx(input: InputStream): List<Pair<Int, String>> {
         val xml = zipEntry(input, "word/document.xml") ?: return emptyList()
-        val parser = Xml.newPullParser()
+        // v2.3.8: shared parser factory — some OEM XmlPull implementations
+        // default to namespace processing and then report stripped tag names
+        // ("p" instead of "w:p"), which broke the DOCX walker.
+        val parser = newOOxmlParser()
         parser.setInput(xml.reader())
         val lines = ArrayList<String>()
         val para = StringBuilder()
@@ -324,7 +329,8 @@ class DocumentExtractor @Inject constructor(
                 if (m != null) {
                     val n = m.groupValues[1].toIntOrNull() ?: 0
                     val text = slides.getOrPut(n) { StringBuilder() }
-                    val parser = Xml.newPullParser()
+                    // v2.3.8: same namespace-processing fix as the DOCX walker.
+                    val parser = newOOxmlParser()
                     parser.setInput(zip.reader())
                     var inTitle = false
                     var para = StringBuilder()
@@ -373,13 +379,28 @@ class DocumentExtractor @Inject constructor(
         ZipInputStream(bytes.inputStream()).use { zip ->
             var entry = zip.nextEntry
             while (entry != null) {
-                if (entry.name == name) return zip
+                if (entry.name == name) {
+                    // v2.3.8: read the entry fully BEFORE use{} closes the zip —
+                    // returning `zip` itself handed back an already-closed stream,
+                    // so DOCX/PPTX parsing failed after the first page.
+                    return ByteArrayInputStream(zip.readBytes())
+                }
                 zip.closeEntry()
                 entry = zip.nextEntry
             }
         }
         return null
     }
+
+    /**
+     * v2.3.8: XmlPullParser for OOXML parts with namespace processing
+     * explicitly disabled — prefixed tags (w:p, a:t) must keep their names.
+     * setFeature can throw on parsers that don't know the flag, hence runCatching.
+     */
+    private fun newOOxmlParser(): XmlPullParser =
+        Xml.newPullParser().also {
+            runCatching { it.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false) }
+        }
 
     // ------------------------------------------------------------------
     // Pasted / selected text
