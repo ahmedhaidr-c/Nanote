@@ -290,7 +290,7 @@ fun ImageSettingsPanel(
                 Text(stringResource(R.string.image_appearance), style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
                 TextButton(onClick = onClose) { Text(stringResource(R.string.close)) }
             }
-            SliderRow(stringResource(R.string.opacity), image.opacity, 0.1f..1f) { onChange(image.copy(opacity = it)) }
+            SliderRow(stringResource(R.string.opacity), image.opacity, 0.1f..1f, percent = true) { onChange(image.copy(opacity = it)) }
             SliderRow(stringResource(R.string.corner_radius), image.cornerRadius, 0f..60f) { onChange(image.copy(cornerRadius = it)) }
             SliderRow(stringResource(R.string.border_width), image.borderWidth, 0f..8f) { onChange(image.copy(borderWidth = it)) }
             if (image.borderWidth > 0f) {
@@ -321,11 +321,22 @@ fun ImageSettingsPanel(
 }
 
 @Composable
-private fun SliderRow(label: String, value: Float, range: ClosedFloatingPointRange<Float>, onChange: (Float) -> Unit) {
+private fun SliderRow(
+    label: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    // v2.3.8: the value column used to print value×100 for every row, which was
+    // nonsense for non-percentage rows (a 30 dp corner radius showed as "3000").
+    // Only rows marked percent=true (opacity) scale by 100 now; the rest print
+    // the raw value with one decimal.
+    percent: Boolean = false,
+    onChange: (Float) -> Unit
+) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(84.dp))
         Slider(value = value, onValueChange = onChange, valueRange = range, modifier = Modifier.weight(1f))
-        Text("%.0f".format(value * 100), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.width(32.dp))
+        val text = if (percent) "%.0f".format(value * 100) else "%.1f".format(value)
+        Text(text, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.width(32.dp))
     }
 }
 
