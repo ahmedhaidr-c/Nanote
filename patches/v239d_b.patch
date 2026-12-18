@@ -1,0 +1,306 @@
+diff --git a/app/src/main/java/com/nanote/app/ui/editor/NoteCanvas.kt b/app/src/main/java/com/nanote/app/ui/editor/NoteCanvas.kt
+index 9ce897e..99ac0ae 100644
+--- a/app/src/main/java/com/nanote/app/ui/editor/NoteCanvas.kt
++++ b/app/src/main/java/com/nanote/app/ui/editor/NoteCanvas.kt
+@@ -31,0 +32 @@ import androidx.compose.ui.graphics.StrokeJoin
++import androidx.compose.ui.graphics.drawscope.DrawScope
+@@ -33,0 +35 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
++import androidx.compose.ui.graphics.drawscope.rotate
+@@ -53 +55 @@ import androidx.compose.ui.text.drawText
+-import com.nanote.app.ink.SelectionGeometry
++import com.nanote.app.ink.SelectionFrame
+@@ -60,0 +63 @@ import com.nanote.app.domain.InkTool
++import com.nanote.app.domain.LaserStyle
+@@ -305 +307,0 @@ fun NoteCanvas(
+-    val laserDrawing by live.laserDrawing.collectAsState()
+@@ -307,8 +309,13 @@ fun NoteCanvas(
+-    val laserAlpha = rememberLaserAlpha(
+-        drawing = laserDrawing,
+-        trail = laserTrail,
+-        style = state.laserStyle,
+-        durationSec = state.laserDurationSec,
+-        fadeMs = state.laserFadeMs,
+-        onClear = { cb.value.laserClear() }
+-    )
++    // v2.3.11 (bug #6): every laser mark now lives out its own delay, so the
++    // trail ages in real time. This animation is purely a FRAME CLOCK — its
++    // value is only read inside the draw lambda to re-execute it every frame
++    // while marks are on screen (DOT never ages visually: its dot clears on
++    // pointer-up, and while the pen is down the moves already redraw).
++    val laserClock = remember { Animatable(0f) }
++    LaunchedEffect(laserTrail, state.laserStyle) {
++        if (laserTrail != null && laserTrail.isNotEmpty() && state.laserStyle != LaserStyle.DOT) {
++            laserClock.animateTo(1f, tween(durationMillis = 60_000))
++        } else {
++            laserClock.snapTo(0f)
++        }
++    }
+@@ -331,0 +339,3 @@ fun NoteCanvas(
++    // v2.3.11 (bug #5): screen position of the active erase gesture (null = no
++    // erase in progress). Drives the eraser boundary circle drawn above the ink.
++    var eraseCirclePos by remember { mutableStateOf<Offset?>(null) }
+@@ -433 +443 @@ fun NoteCanvas(
+-        // point is content-space; the bbox is page-local — subtract both edges
++        // point is content-space; the frame is page-local — subtract both edges
+@@ -436,3 +446,4 @@ fun NoteCanvas(
+-        val bb = SelectionGeometry.selectionBBox(content, s.selection) ?: return false
+-        val pad = 4f
+-        return local.x >= bb[0] - pad && local.x <= bb[2] + pad && local.y >= bb[1] - pad && local.y <= bb[3] + pad
++        // v2.3.12 (bug #8): rotate-aware — a rotated selection is hit inside
++        // its true rotated rectangle, not its axis-aligned hull.
++        val frame = SelectionFrame.of(content, s.selection) ?: return false
++        return frame.contains(local.x, local.y, 4f)
+@@ -448 +459,4 @@ fun NoteCanvas(
+-        val bb = SelectionGeometry.selectionBBox(content, s.selection) ?: return null
++        // v2.3.12 (bug #8): the handles live on the frame's rotated rectangle
++        // (toPage is the identity for an unrotated frame, so the union box of
++        // several elements keeps the exact previous positions).
++        val frame = SelectionFrame.of(content, s.selection) ?: return null
+@@ -452 +466 @@ fun NoteCanvas(
+-        val l = bb[0] - pad; val t = bb[1] - pad; val r = bb[2] + pad; val b = bb[3] + pad
++        val l = frame.l - pad; val t = frame.t - pad; val r = frame.r + pad; val b = frame.b + pad
+@@ -455 +469,2 @@ fun NoteCanvas(
+-        if (abs(local.x - cx) <= radius && abs(local.y - rotY) <= radius) return HANDLE_ROTATE to top
++        val rotH = frame.toPage(cx, rotY)
++        if (abs(local.x - rotH.first) <= radius && abs(local.y - rotH.second) <= radius) return HANDLE_ROTATE to top
+@@ -458 +473,2 @@ fun NoteCanvas(
+-            if (abs(local.x - hx) <= radius && abs(local.y - hy) <= radius) return i to top
++            val p = frame.toPage(hx, hy)
++            if (abs(local.x - p.first) <= radius && abs(local.y - p.second) <= radius) return i to top
+@@ -583,0 +600 @@ fun NoteCanvas(
++                                eraseCirclePos = down.position
+@@ -697,0 +715,2 @@ fun NoteCanvas(
++                                // v2.3.11 (bug #5): the boundary circle tracks the pointer.
++                                eraseCirclePos = pos
+@@ -839 +858,4 @@ fun NoteCanvas(
+-                                        if (mode == MODE_ERASE) cb.value.endErase()
++                                        if (mode == MODE_ERASE) {
++                                            cb.value.endErase()
++                                            eraseCirclePos = null
++                                        }
+@@ -871,0 +894 @@ fun NoteCanvas(
++                                                eraseCirclePos = pen.position
+@@ -908 +931,4 @@ fun NoteCanvas(
+-                                    MODE_ERASE -> cb.value.endErase()
++                                    MODE_ERASE -> {
++                                        cb.value.endErase()
++                                        eraseCirclePos = null
++                                    }
+@@ -1016 +1042,4 @@ fun NoteCanvas(
+-                        MODE_ERASE -> cb.value.endErase()
++                        MODE_ERASE -> {
++                            eraseCirclePos = null
++                            cb.value.endErase()
++                        }
+@@ -1081 +1110,4 @@ fun NoteCanvas(
+-                                MODE_ERASE -> cb.value.endErase()
++                                MODE_ERASE -> {
++                                    eraseCirclePos = null
++                                    cb.value.endErase()
++                                }
+@@ -1292,9 +1324,15 @@ fun NoteCanvas(
+-                drawLaserTrail(
+-                    zoom = zoom,
+-                    trail = laserTrail,
+-                    style = state.laserStyle,
+-                    color = laserCfg.color,
+-                    sizeDp = laserCfg.size,
+-                    trailDp = state.laserTrailDp,
+-                    alpha = laserAlpha.value
+-                )
++                // Reading the frame clock here re-executes this draw lambda
++                // every frame while laser marks are on screen — each mark ages
++                // on its own clock, so the trail must be re-drawn continuously.
++                if (laserClock.value >= 0f) {
++                    drawLaserTrailMarks(
++                        zoom = zoom,
++                        trail = laserTrail,
++                        style = state.laserStyle,
++                        color = laserCfg.color,
++                        sizeDp = laserCfg.size,
++                        trailDp = state.laserTrailDp,
++                        durationSec = state.laserDurationSec,
++                        fadeMs = state.laserFadeMs
++                    )
++                }
+@@ -1422,2 +1460,8 @@ fun NoteCanvas(
+-                    val bb = SelectionGeometry.selectionBBox(content, state.selection)
+-                    if (bb != null) {
++                    // v2.3.12 (bug #8): the frame is the selection's TRUE
++                    // geometry — the rotated rectangle of a single image / text
++                    // (same pivot the renderer uses) or the union box of
++                    // everything else — so the frame, the handles and the
++                    // rotation stem stay on the element's real bounds at any
++                    // angle instead of drifting onto its axis-aligned hull.
++                    val frame = SelectionFrame.of(content, state.selection)
++                    if (frame != null) {
+@@ -1425,4 +1469,4 @@ fun NoteCanvas(
+-                        val l = bb[0] - pad
+-                        val t = bb[1] - pad
+-                        val r = bb[2] + pad
+-                        val b = bb[3] - pad
++                        val l = frame.l - pad
++                        val t = frame.t - pad
++                        val r = frame.r - pad
++                        val b = frame.b - pad
+@@ -1436,27 +1480,5 @@ fun NoteCanvas(
+-                        drawRect(
+-                            color = selectionColor,
+-                            topLeft = Offset(l + left, t + top),
+-                            size = Size(r - l, b - t),
+-                            style = Stroke(width = lineWidth)
+-                        )
+-                        // rotation stem + handle
+-                        val rotY = t - 30f / zoom.scale
+-                        drawLine(
+-                            color = selectionColor,
+-                            start = Offset(cx + left, t + top),
+-                            end = Offset(cx + left, rotY + top),
+-                            strokeWidth = lineWidth
+-                        )
+-                        drawCircle(
+-                            color = handleFill,
+-                            radius = 7f / zoom.scale,
+-                            center = Offset(cx + left, rotY + top)
+-                        )
+-                        drawCircle(
+-                            color = handleBorder,
+-                            radius = 7f / zoom.scale,
+-                            center = Offset(cx + left, rotY + top),
+-                            style = Stroke(width = lineWidth)
+-                        )
+-                        // 8 resize handles
+-                        handlePositions(floatArrayOf(l, t, r, b)).forEach { (hx, hy) ->
++                        // Everything below is drawn in the frame's own
++                        // (unrotated) coordinate system, rotated around the
++                        // element's render pivot — an identity transform at
++                        // rotation 0, so a union box renders exactly as before.
++                        rotate(frame.rotation, pivot = Offset(frame.pivotX + left, frame.pivotY + top)) {
+@@ -1463,0 +1486,14 @@ fun NoteCanvas(
++                                color = selectionColor,
++                                topLeft = Offset(l + left, t + top),
++                                size = Size(r - l, b - t),
++                                style = Stroke(width = lineWidth)
++                            )
++                            // rotation stem + handle
++                            val rotY = t - 30f / zoom.scale
++                            drawLine(
++                                color = selectionColor,
++                                start = Offset(cx + left, t + top),
++                                end = Offset(cx + left, rotY + top),
++                                strokeWidth = lineWidth
++                            )
++                            drawCircle(
+@@ -1465,2 +1501,2 @@ fun NoteCanvas(
+-                                topLeft = Offset(hx - handleSize / 2f + left, hy - handleSize / 2f + top),
+-                                size = Size(handleSize, handleSize)
++                                radius = 7f / zoom.scale,
++                                center = Offset(cx + left, rotY + top)
+@@ -1468 +1504 @@ fun NoteCanvas(
+-                            drawRect(
++                            drawCircle(
+@@ -1470,2 +1506,2 @@ fun NoteCanvas(
+-                                topLeft = Offset(hx - handleSize / 2f + left, hy - handleSize / 2f + top),
+-                                size = Size(handleSize, handleSize),
++                                radius = 7f / zoom.scale,
++                                center = Offset(cx + left, rotY + top),
+@@ -1473,0 +1510,20 @@ fun NoteCanvas(
++                            // 8 resize handles
++                            handlePositions(floatArrayOf(l, t, r, b)).forEach { (hx, hy) ->
++                                drawRect(
++                                    color = handleFill,
++                                    topLeft = Offset(hx - handleSize / 2f + left, hy - handleSize / 2f + top),
++                                    size = Size(handleSize, handleSize)
++                                )
++                                drawRect(
++                                    color = handleBorder,
++                                    topLeft = Offset(hx - handleSize / 2f + left, hy - handleSize / 2f + top),
++                                    size = Size(handleSize, handleSize),
++                                    style = Stroke(width = lineWidth)
++                                )
++                            }
++                            // centre pivot
++                            drawCircle(
++                                color = selectionColor.copy(alpha = 0.9f),
++                                radius = 2.6f / zoom.scale,
++                                center = Offset(cx + left, cy + top)
++                            )
+@@ -1475,7 +1531,2 @@ fun NoteCanvas(
+-                        // centre pivot
+-                        drawCircle(
+-                            color = selectionColor.copy(alpha = 0.9f),
+-                            radius = 2.6f / zoom.scale,
+-                            center = Offset(cx + left, cy + top)
+-                        )
+-                        // rotation angle label
++                        // rotation angle label — kept upright (outside the
++                        // rotate block), pinned to the rotated top-right corner
+@@ -1492 +1543,2 @@ fun NoteCanvas(
+-                            val bg = Offset(r + left + 8f / zoom.scale, t + top)
++                            val tr = frame.toPage(r, t)
++                            val bg = Offset(tr.first + left + 8f / zoom.scale, tr.second + top)
+@@ -1504,0 +1557,16 @@ fun NoteCanvas(
++        // v2.3.11 (bug #5): the eraser boundary circle — a thin outline at
++        // the pointer position while an erase gesture is active (stylus,
++        // finger or the pen's eraser end), drawn in SCREEN space above the
++        // ink. The radius is the effective hit-test radius (page points,
++        // see EditorUiState.eraserRadius) scaled by the current zoom, so it
++        // always matches what the erase actually erases and resizes with the
++        // eraser size slider.
++        eraseCirclePos?.let { pos ->
++            drawCircle(
++                color = selectionColor,
++                radius = state.eraserRadius * zoom.scale,
++                center = pos,
++                style = Stroke(width = 1.5f)
++            )
++        }
++
+@@ -1511,0 +1580,47 @@ fun NoteCanvas(
++
++/**
++ * v2.3.11 (bug #6): draws the CURRENT laser marks, each one still inside its
++ * own lifetime. Marks younger than the delay render at full brightness;
++ * marks past their delay fade out over [fadeMs] starting from the oldest —
++ * a new mark never clears older ones, and the trail therefore shrinks from
++ * its tail exactly like Notewise's delayed laser pointer.
++ */
++private fun DrawScope.drawLaserTrailMarks(
++    zoom: ZoomState,
++    trail: List<InkPoint>?,
++    style: String,
++    color: Long,
++    sizeDp: Float,
++    trailDp: Int,
++    durationSec: Int,
++    fadeMs: Int
++) {
++    val pts = trail.orEmpty()
++    if (pts.isEmpty()) return
++    val now = android.os.SystemClock.uptimeMillis()
++    val durationMs = durationSec.coerceIn(0, 30) * 1000L
++    val fade = fadeMs.coerceIn(150, 1500).toFloat()
++    // Index of the first mark past its own delay (marks are time-ordered —
++    // every appended point carries a fresh timestamp).
++    var split = pts.size
++    for (i in pts.indices) {
++        if (now - pts[i].t > durationMs) {
++            split = i
++            break
++        }
++    }
++    if (split > 0) {
++        // Fresh marks: full brightness (the head of a live gesture included).
++        drawLaserTrail(zoom, pts.subList(0, split), style, color, sizeDp, trailDp, 1f)
++    }
++    if (split < pts.size && style != LaserStyle.DOT) {
++        // Fading marks: one shared alpha derived from the oldest of them —
++        // as it approaches zero the ticker prunes their tail progressively.
++        // (DOT draws only the head dot, so its aging suffix stays undrawn.)
++        val age = now - pts[split].t
++        val alpha = (1f - (age - durationMs) / fade).coerceIn(0f, 1f)
++        if (alpha > 0f) {
++            drawLaserTrail(zoom, pts.subList(split, pts.size), style, color, sizeDp, trailDp, alpha)
++        }
++    }
++}
