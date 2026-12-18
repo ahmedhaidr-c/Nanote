@@ -1,5 +1,5 @@
 diff --git a/app/src/main/java/com/nanote/app/ui/editor/NoteCanvas.kt b/app/src/main/java/com/nanote/app/ui/editor/NoteCanvas.kt
-index 9ce897e..99ac0ae 100644
+index 9ce897e..20d1322 100644
 --- a/app/src/main/java/com/nanote/app/ui/editor/NoteCanvas.kt
 +++ b/app/src/main/java/com/nanote/app/ui/editor/NoteCanvas.kt
 @@ -31,0 +32 @@ import androidx.compose.ui.graphics.StrokeJoin
@@ -58,7 +58,7 @@ index 9ce897e..99ac0ae 100644
 +        val frame = SelectionFrame.of(content, s.selection) ?: return null
 @@ -452 +466 @@ fun NoteCanvas(
 -        val l = bb[0] - pad; val t = bb[1] - pad; val r = bb[2] + pad; val b = bb[3] + pad
-+        val l = frame.l - pad; val t = frame.t - pad; val r = frame.r + pad; val b = frame.b + pad
++        val l = frame.l - pad; val t = frame.t - pad; val r = frame.r.plus(pad); val b = frame.b.plus(pad)
 @@ -455 +469,2 @@ fun NoteCanvas(
 -        if (abs(local.x - cx) <= radius && abs(local.y - rotY) <= radius) return HANDLE_ROTATE to top
 +        val rotH = frame.toPage(cx, rotY)
@@ -141,8 +141,8 @@ index 9ce897e..99ac0ae 100644
 -                        val b = bb[3] + pad
 +                        val l = frame.l - pad
 +                        val t = frame.t - pad
-+                        val r = frame.r + pad
-+                        val b = frame.b + pad
++                        val r = frame.r.plus(pad)
++                        val b = frame.b.plus(pad)
 @@ -1436,27 +1480,5 @@ fun NoteCanvas(
 -                        drawRect(
 -                            color = selectionColor,
