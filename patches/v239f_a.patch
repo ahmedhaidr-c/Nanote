@@ -1,0 +1,207 @@
+diff --git a/app/src/main/java/com/nanote/app/ui/editor/EditorScreen.kt b/app/src/main/java/com/nanote/app/ui/editor/EditorScreen.kt
+index 7c0626b..a5eb246 100644
+--- a/app/src/main/java/com/nanote/app/ui/editor/EditorScreen.kt
++++ b/app/src/main/java/com/nanote/app/ui/editor/EditorScreen.kt
+@@ -29,0 +30 @@ import androidx.compose.runtime.Composable
++import androidx.compose.runtime.CompositionLocalProvider
+@@ -39,0 +41 @@ import androidx.compose.ui.platform.LocalHapticFeedback
++import androidx.compose.ui.platform.LocalLayoutDirection
+@@ -46,0 +49 @@ import androidx.compose.ui.unit.IntOffset
++import androidx.compose.ui.unit.LayoutDirection
+@@ -968,0 +972,22 @@ private fun SelectionContextLayer(
++        // Direction-neutral positioning plane (same fix as TextActionMenu in
++        // TextSelectionOverlay.kt): boxLeft/boxRight are viewport-absolute
++        // pixels derived from the canvas' page coordinates, which never
++        // mirror. Under an RTL app locale the ambient LayoutDirection mirrors
++        // the bar horizontally — the parent resolves TopStart at the
++        // top-RIGHT corner and Modifier.offset applies its x toward the
++        // visual left — so the bar lands on the opposite side of the
++        // viewport, away from the selection it belongs to. Running the
++        // positioned subtree LTR makes the bar land at the true centerX; in
++        // LTR locales this provider is a no-op. The bar's own content keeps
++        // the ambient (app) layout direction so its action row stays
++        // correctly mirrored for RTL locales.
++        val contentDirection = LocalLayoutDirection.current
++        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
++            Box(Modifier.fillMaxSize()) {
++                Box(
++                    Modifier
++                        .align(Alignment.TopStart)
++                        .offset { IntOffset(centerX.toInt(), y.toInt().coerceAtLeast(52)) }
++                        .onSizeChanged { barWidth = it.width; barHeight = it.height }
++                ) {
++                    CompositionLocalProvider(LocalLayoutDirection provides contentDirection) {
+@@ -989,5 +1014 @@ private fun SelectionContextLayer(
+-            onDismiss = onDismiss,
+-            modifier = Modifier
+-                .align(Alignment.TopStart)
+-                .offset { IntOffset(centerX.toInt(), y.toInt().coerceAtLeast(52)) }
+-                .onSizeChanged { barWidth = it.width; barHeight = it.height }
++            onDismiss = onDismiss
+@@ -994,0 +1016,4 @@ private fun SelectionContextLayer(
++                    }
++                }
++            }
++        }
+diff --git a/app/src/main/java/com/nanote/app/ui/editor/TextObjectEditor.kt b/app/src/main/java/com/nanote/app/ui/editor/TextObjectEditor.kt
+index cf84ee4..c51db19 100644
+--- a/app/src/main/java/com/nanote/app/ui/editor/TextObjectEditor.kt
++++ b/app/src/main/java/com/nanote/app/ui/editor/TextObjectEditor.kt
+@@ -11,0 +12 @@ import androidx.compose.foundation.layout.Spacer
++import androidx.compose.foundation.layout.fillMaxSize
+@@ -50,0 +52 @@ import androidx.compose.runtime.Composable
++import androidx.compose.runtime.CompositionLocalProvider
+@@ -70,0 +73 @@ import androidx.compose.ui.input.key.type
++import androidx.compose.ui.platform.LocalLayoutDirection
+@@ -89,0 +93 @@ import androidx.compose.ui.unit.IntOffset
++import androidx.compose.ui.unit.LayoutDirection
+@@ -242,0 +247,15 @@ fun TextObjectEditor(
++    // Direction-neutral positioning plane (same fix as the selection overlay
++    // in TextSelectionOverlay.kt): left/top are viewport-absolute pixels
++    // derived from the canvas' page coordinates, which never mirror. Under an
++    // RTL app locale the ambient LayoutDirection mirrors this editor
++    // horizontally — the parent Box aligns its TopStart child at the
++    // top-RIGHT corner and Modifier.offset applies its x toward the visual
++    // left — so the editor floats on the opposite side of the screen instead
++    // of over the text element. Running the positioned subtree LTR makes the
++    // coordinates behave exactly like the canvas ones; in LTR locales this
++    // provider is a no-op. The editor's own content keeps the ambient (app)
++    // layout direction so the formatting bar and text field stay correctly
++    // mirrored for RTL locales.
++    val contentDirection = LocalLayoutDirection.current
++    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
++        Box(Modifier.fillMaxSize()) {
+@@ -250,0 +270 @@ fun TextObjectEditor(
++        CompositionLocalProvider(LocalLayoutDirection provides contentDirection) {
+@@ -297,2 +317,5 @@ fun TextObjectEditor(
+-    }
+-}
++    } // close Column
++    } // close CompositionLocalProvider(contentDirection)
++        } // close Box(Modifier.fillMaxSize())
++    } // close CompositionLocalProvider(Ltr)
++} // end TextObjectEditor
+diff --git a/app/src/main/java/com/nanote/app/ui/editor/TextSelectionOverlay.kt b/app/src/main/java/com/nanote/app/ui/editor/TextSelectionOverlay.kt
+index b523548..c90a30b 100644
+--- a/app/src/main/java/com/nanote/app/ui/editor/TextSelectionOverlay.kt
++++ b/app/src/main/java/com/nanote/app/ui/editor/TextSelectionOverlay.kt
+@@ -39,0 +40 @@ import androidx.compose.runtime.Composable
++import androidx.compose.runtime.CompositionLocalProvider
+@@ -57,0 +59 @@ import androidx.compose.ui.platform.LocalDensity
++import androidx.compose.ui.platform.LocalLayoutDirection
+@@ -60,0 +63 @@ import androidx.compose.ui.unit.IntSize
++import androidx.compose.ui.unit.LayoutDirection
+@@ -278,0 +282,12 @@ private fun SelectionHandle(
++    // Direction-neutral positioning plane. `anchor` is a viewport-absolute
++    // pixel coordinate derived from the canvas' page coordinates, which never
++    // mirror. Under an RTL app locale the ambient LayoutDirection mirrors this
++    // handle horizontally — the parent Box aligns its TopStart child at the
++    // top-RIGHT corner and Modifier.offset applies its x toward the visual
++    // left — so the dot lands mirrored across the viewport (the v2.2.0 fix
++    // corrected WHICH word edge the anchor picks, not WHERE the dot is drawn).
++    // Running the positioned subtree LTR makes these coordinates behave exactly
++    // like the canvas coordinates they came from; the teardrop is horizontally
++    // symmetric, so nothing inside needs the RTL direction.
++    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
++        Box(Modifier.fillMaxSize()) {
+@@ -329,0 +345,2 @@ private fun SelectionHandle(
++        }
++    }
+@@ -344,0 +362,13 @@ fun TextActionMenu(
++    // The pill's own content keeps the ambient (app) layout direction so its
++    // action row stays correctly mirrored for RTL locales.
++    val contentDirection = LocalLayoutDirection.current
++    // Direction-neutral positioning plane: `offset` is a viewport-absolute
++    // pixel coordinate derived from the canvas' page coordinates, which never
++    // mirror. Under an RTL app locale the ambient LayoutDirection mirrors the
++    // menu to the opposite side of the viewport (parent Box TopStart alignment
++    // flips to the top-right corner and Modifier.offset applies its x toward
++    // the visual left), away from the selection it belongs to. Running the
++    // positioned subtree LTR makes the menu land exactly like in LTR locales;
++    // in LTR this provider is a no-op.
++    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
++        Box(Modifier.fillMaxSize()) {
+@@ -345,0 +376 @@ fun TextActionMenu(
++        CompositionLocalProvider(LocalLayoutDirection provides contentDirection) {
+@@ -374,3 +405,6 @@ fun TextActionMenu(
+-        }
+-    }
+-}
++        } // close Surface
++        } // close CompositionLocalProvider(contentDirection)
++    } // close Box(Modifier.offset)
++        } // close Box(Modifier.fillMaxSize())
++    } // close CompositionLocalProvider(Ltr)
++} // end TextActionMenu
+diff --git a/app/src/main/java/com/nanote/app/ui/editor/ToolDock.kt b/app/src/main/java/com/nanote/app/ui/editor/ToolDock.kt
+index 8b0d093..763c0d9 100644
+--- a/app/src/main/java/com/nanote/app/ui/editor/ToolDock.kt
++++ b/app/src/main/java/com/nanote/app/ui/editor/ToolDock.kt
+@@ -299,5 +299,8 @@ fun FloatingToolbar(
+-    Column(
+-        horizontalAlignment = Alignment.CenterHorizontally,
+-        verticalArrangement = Arrangement.spacedBy(10.dp),
+-        modifier = modifier
+-    ) {
++    // The tool settings panel must open on the side of the dock that keeps
++    // the dock row perfectly still. EditorScreen anchors this whole column at
++    // the screen edge the toolbar is docked to: at the top the column is
++    // top-anchored and only grows downward, at the bottom it is bottom-
++    // anchored and only grows upward. Placing the panel BELOW the dock row
++    // for a top toolbar and ABOVE it for a bottom toolbar therefore keeps the
++    // dock row's own position fixed while the panel shows and hides.
++    val settingsPanel: @Composable () -> Unit = {
+@@ -375,0 +379,10 @@ fun FloatingToolbar(
++    }
++
++    Column(
++        horizontalAlignment = Alignment.CenterHorizontally,
++        verticalArrangement = Arrangement.spacedBy(10.dp),
++        modifier = modifier
++    ) {
++        // Bottom toolbar: the panel opens ABOVE the dock (existing behavior,
++        // the bottom-anchored column grows upward and the dock stays put).
++        if (!atTop) settingsPanel()
+@@ -617,0 +631,4 @@ fun FloatingToolbar(
++
++        // Top toolbar: the panel opens BELOW the dock so the top-anchored
++        // column grows downward and the dock row never shifts its place.
++        if (atTop) settingsPanel()
+diff --git a/app/src/main/java/com/nanote/app/ui/translation/TranslationPopup.kt b/app/src/main/java/com/nanote/app/ui/translation/TranslationPopup.kt
+index 9907b22..23c5c07 100644
+--- a/app/src/main/java/com/nanote/app/ui/translation/TranslationPopup.kt
++++ b/app/src/main/java/com/nanote/app/ui/translation/TranslationPopup.kt
+@@ -42,0 +43 @@ import androidx.compose.runtime.Composable
++import androidx.compose.runtime.CompositionLocalProvider
+@@ -54,0 +56 @@ import androidx.compose.ui.platform.LocalDensity
++import androidx.compose.ui.platform.LocalLayoutDirection
+@@ -59,0 +62 @@ import androidx.compose.ui.unit.IntOffset
++import androidx.compose.ui.unit.LayoutDirection
+@@ -108,0 +112,12 @@ fun TranslationPopupHost(
++            // Direction-neutral positioning plane (same fix as the selection
++            // overlay in TextSelectionOverlay.kt): offsetX/offsetY accumulate
++            // raw pointer deltas in screen pixels, which never mirror, but the
++            // layout-direction-aware Modifier.offset applies its x toward the
++            // visual left under an RTL app locale — dragging the header to the
++            // right would push the popup LEFT. Running the positioned subtree
++            // LTR makes the offset behave exactly like the pointer deltas it
++            // tracks; in LTR locales this provider is a no-op. The popup's
++            // own content keeps the ambient (app) layout direction so its rows
++            // stay correctly mirrored for RTL locales.
++            val contentDirection = LocalLayoutDirection.current
++            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+@@ -114,0 +130 @@ fun TranslationPopupHost(
++                CompositionLocalProvider(LocalLayoutDirection provides contentDirection) {
+@@ -360,5 +376,7 @@ fun TranslationPopupHost(
+-                }
+-            }
+-        }
+-    }
+-}
++                } // close Surface
++                } // close CompositionLocalProvider(contentDirection)
++            } // close Box
++            } // close CompositionLocalProvider(Ltr)
++        } // close Dialog lambda
++    } // close if (request != null)
++} // end TranslationPopupHost

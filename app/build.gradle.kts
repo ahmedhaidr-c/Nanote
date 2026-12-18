@@ -25,8 +25,8 @@ android {
         applicationId = "com.nanote.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 30
-        versionName = "2.3.10"
+        versionCode = 31
+        versionName = "2.3.11"
         // The on-device translation engine (ML Kit) ships per-ABI native
         // libraries (~16 MB each). x86 / x86_64 only serve emulators — dropping
         // them halves the APK size while covering all physical devices.
@@ -189,6 +189,28 @@ val applyV238AuditPatches = tasks.register("applyV238AuditPatches") {
             throw GradleException("v2.3.10 marker-overlay fix missing from PagePainter.kt - refusing to build")
         }
         logger.lifecycle("v2.3.10 marker-overlay fix verified in sources")
+        // v2.3.11 gate: the nine-fix patch stack must be present too — a
+        // v2311 patch that fails to apply can never ship a silent regression.
+        val notecanvas = rootProject.file("app/src/main/java/com/nanote/app/ui/editor/NoteCanvas.kt")
+        if (!notecanvas.readText().contains("eraseCirclePos")) {
+            throw GradleException("v2.3.11 fixes missing from NoteCanvas.kt - refusing to build")
+        }
+        if (!painter.readText().contains("class SelectionFrame")) {
+            throw GradleException("v2.3.11 fixes missing from PagePainter.kt - refusing to build")
+        }
+        val vmFile = rootProject.file("app/src/main/java/com/nanote/app/ui/editor/EditorViewModel.kt")
+        if (!vmFile.readText().contains("pruneLaserMarks")) {
+            throw GradleException("v2.3.11 fixes missing from EditorViewModel.kt - refusing to build")
+        }
+        val render = rootProject.file("app/src/main/java/com/nanote/app/pdf/PdfRenderManager.kt")
+        if (!render.readText().contains("renderVisiblePage")) {
+            throw GradleException("v2.3.11 fixes missing from PdfRenderManager.kt - refusing to build")
+        }
+        val settings = rootProject.file("app/src/main/java/com/nanote/app/data/SettingsRepository.kt")
+        if (!settings.readText().contains("lastViewedPage")) {
+            throw GradleException("v2.3.11 fixes missing from SettingsRepository.kt - refusing to build")
+        }
+        logger.lifecycle("v2.3.11 fixes verified in sources")
     }
 }
 tasks.matching { it.name == "preBuild" }.configureEach { dependsOn(applyV238AuditPatches) }

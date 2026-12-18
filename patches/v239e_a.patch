@@ -1,0 +1,312 @@
+diff --git a/app/src/main/java/com/nanote/app/ink/InkGeometry.kt b/app/src/main/java/com/nanote/app/ink/InkGeometry.kt
+index ab58d9d..0b9ceba 100644
+--- a/app/src/main/java/com/nanote/app/ink/InkGeometry.kt
++++ b/app/src/main/java/com/nanote/app/ink/InkGeometry.kt
+@@ -62 +62 @@ object InkGeometry {
+-    fun distanceToStroke(x: Float, y: Float, stroke: StrokeDto, step: Int = 3): Float {
++    fun distanceToStroke(x: Float, y: Float, stroke: StrokeDto, step: Int = 3, maxDist: Float = Float.MAX_VALUE): Float {
+@@ -67,2 +66,0 @@ object InkGeometry {
+-        // v2.3.8: track the bounding box while sampling the vertices — the
+-        // exact segment distance below is only needed inside it.
+@@ -73,0 +72,7 @@ object InkGeometry {
++        // v2.3.11 (bug #4): the bounding box is tracked over EVERY point. The
++        // box used to be built from the every-3rd DISTANCE samples, so a short
++        // or fast-swiped stroke (2-4 points) — and the tail of any stroke whose
++        // last index is not a multiple of step — had whole regions sit OUTSIDE
++        // the sampled box: the rejection below then returned the distance to
++        // the nearest SAMPLED vertex, and the eraser could not hit the stroke
++        // anywhere except exactly on a sampled point.
+@@ -81,4 +86,6 @@ object InkGeometry {
+-            val d = distance(x, y, p.x, p.y)
+-            if (d < minDist) minDist = d
+-            if (minDist < 0.5f) return minDist
+-            i += step
++            if (i % step == 0) {
++                val d = distance(x, y, p.x, p.y)
++                if (d < minDist) minDist = d
++                if (minDist < 0.5f) return minDist
++            }
++            i++
+@@ -87,0 +95,5 @@ object InkGeometry {
++        // v2.3.11 (bug #4): the skip is only sound while the caller's query
++        // radius cannot exceed the pad (outside the box the true distance is
++        // > size >= maxDist, so no hit was possible anyway). A large eraser on
++        // a thin stroke must still get the exact segment distance past the
++        // padded box — the vertex-only value would overestimate it.
+@@ -89 +101,3 @@ object InkGeometry {
+-        if (x < minX - size || x > maxX + size || y < minY - size || y > maxY + size) return minDist
++        if (size >= maxDist &&
++            (x < minX - size || x > maxX + size || y < minY - size || y > maxY + size)
++        ) return minDist
+@@ -103,2 +117,4 @@ object InkGeometry {
+-    /** v2.3.8: exact distance from a point to the segment (ax,ay)-(bx,by). */
+-    private fun distanceToSegment(px: Float, py: Float, ax: Float, ay: Float, bx: Float, by: Float): Float {
++    /** v2.3.8: exact distance from a point to the segment (ax,ay)-(bx,by).
++     * v2.3.11 (bug #4): public — the precise eraser cuts strokes segment-wise
++     * too, so ink between two sparse samples is erased like ink on them. */
++    fun distanceToSegment(px: Float, py: Float, ax: Float, ay: Float, bx: Float, by: Float): Float {
+diff --git a/app/src/main/java/com/nanote/app/ink/PagePainter.kt b/app/src/main/java/com/nanote/app/ink/PagePainter.kt
+index 423f316..b27a6d7 100644
+--- a/app/src/main/java/com/nanote/app/ink/PagePainter.kt
++++ b/app/src/main/java/com/nanote/app/ink/PagePainter.kt
+@@ -42,0 +43,3 @@ import com.nanote.app.domain.InkTool
++import kotlin.math.cos
++import kotlin.math.max
++import kotlin.math.sin
+@@ -1262,0 +1266,139 @@ object PagePainter {
++
++/**
++ * Selection frame of a page: the true rotated rectangle of a single image /
++ * text element, or the axis-aligned union box of everything else (ink, a
++ * multi-element selection).
++ *
++ * v2.3.12 (bug #8): the frame used to be the axis-aligned bounding box of a
++ * rotated element (SelectionGeometry.rotatedAABB), so the frame, its resize
++ * handles and the rotation stem drifted off the element's real bounds for
++ * every non-zero rotation — they only realigned at 0 degrees. This class is
++ * the ONE shared geometry: frame drawing, handle hit-testing, the resize /
++ * rotate gestures and the lasso / tap hit-tests all derive their coordinates
++ * from it.
++ *
++ *  - [l]/[t]/[r]/[b] are the element's own UNROTATED rectangle (for an image
++ *    the visible crop rectangle) in page coordinates;
++ *  - [rotation] is the element's clockwise rotation in degrees — the same
++ *    convention the renderer uses (PagePainter.drawImageBitmap rotates the
++ *    bitmap clockwise around the image centre);
++ *  - [pivotX]/[pivotY] is the rotation centre: the image centre for images
++ *    (the render pivot), the box centre for texts and union frames.
++ */
++class SelectionFrame(
++    val l: Float,
++    val t: Float,
++    val r: Float,
++    val b: Float,
++    val rotation: Float = 0f,
++    val pivotX: Float = (l + r) / 2f,
++    val pivotY: Float = (t + b) / 2f
++) {
++
++    private val rad = Math.toRadians(rotation.toDouble())
++    private val cosR = cos(rad).toFloat()
++    private val sinR = sin(rad).toFloat()
++
++    /** The four rotated corners (TL, TR, BR, BL) in page coordinates. */
++    fun corners(): FloatArray {
++        val out = FloatArray(8)
++        val xs = floatArrayOf(l, r, r, l)
++        val ys = floatArrayOf(t, t, b, b)
++        var i = 0
++        while (i < 4) {
++            val x = xs[i] - pivotX
++            val y = ys[i] - pivotY
++            out[i * 2] = pivotX + x * cosR - y * sinR
++            out[i * 2 + 1] = pivotY + x * sinR + y * cosR
++            i++
++        }
++        return out
++    }
++
++    /** True when the page point lies inside the rotated frame ([pad] in page points). */
++    fun contains(x: Float, y: Float, pad: Float = 0f): Boolean {
++        if (rotation == 0f) {
++            return x >= l - pad && x <= r + pad && y >= t - pad && y <= b + pad
++        }
++        val dx = x - pivotX
++        val dy = y - pivotY
++        val ux = pivotX + dx * cosR + dy * sinR
++        val uy = pivotY - dx * sinR + dy * cosR
++        return ux >= l - pad && ux <= r + pad && uy >= t - pad && uy <= b + pad
++    }
++
++    /** Page position of a point given in the frame's own (unrotated) coordinates. */
++    fun toPage(x: Float, y: Float): Pair<Float, Float> {
++        if (rotation == 0f) return x to y
++        val dx = x - pivotX
++        val dy = y - pivotY
++        return (pivotX + dx * cosR - dy * sinR) to (pivotY + dx * sinR + dy * cosR)
++    }
++
++    /** Frame-local position of a page point (inverse of [toPage]). */
++    fun toLocal(x: Float, y: Float): Pair<Float, Float> {
++        if (rotation == 0f) return x to y
++        val dx = x - pivotX
++        val dy = y - pivotY
++        return (pivotX + dx * cosR + dy * sinR) to (pivotY - dx * sinR + dy * cosR)
++    }
++
++    companion object {
++
++        /**
++         * Frame of the given selection: the rotated box of a single image or
++         * text element, the union box of everything else. Null when the ids
++         * select nothing.
++         */
++        fun of(content: PageContentDto, ids: Set<String>): SelectionFrame? {
++            if (ids.size == 1) {
++                val id = ids.first()
++                content.images.firstOrNull { it.id == id }?.let { return imageFrame(it) }
++                content.texts.firstOrNull { it.id == id }?.let { return textFrame(it) }
++            }
++            val bb = SelectionGeometry.selectionBBox(content, ids) ?: return null
++            return SelectionFrame(bb[0], bb[1], bb[2], bb[3])
++        }
++
++        /**
++         * Rotated frame of an image element. The base rectangle is the VISIBLE
++         * (crop-aware) part, the pivot is the image centre — exactly the
++         * transform drawImageBitmap renders with.
++         */
++        fun imageFrame(img: ImageDto): SelectionFrame {
++            val crop = img.crop
++            val poly = crop?.polygon
++            val base = when {
++                crop != null && crop.mode != CropInfo.MODE_FREEFORM && crop.rect != null -> {
++                    val c = crop.rect
++                    floatArrayOf(
++                        img.x + c.l * img.w, img.y + c.t * img.h,
++                        img.x + c.r * img.w, img.y + c.b * img.h
++                    )
++                }
++                crop != null && poly != null && poly.size >= 3 -> {
++                    var pl = Float.MAX_VALUE; var pt = Float.MAX_VALUE
++                    var pr = -Float.MAX_VALUE; var pb = -Float.MAX_VALUE
++                    poly.forEach { q ->
++                        pl = min(pl, q.x); pt = min(pt, q.y); pr = max(pr, q.x); pb = max(pb, q.y)
++                    }
++                    floatArrayOf(
++                        img.x + pl * img.w, img.y + pt * img.h,
++                        img.x + pr * img.w, img.y + pb * img.h
++                    )
++                }
++                else -> floatArrayOf(img.x, img.y, img.x + img.w, img.y + img.h)
++            }
++            return SelectionFrame(
++                base[0], base[1], base[2], base[3],
++                img.rotation, img.x + img.w / 2f, img.y + img.h / 2f
++            )
++        }
++
++        /** Rotated frame of a text element (laid-out box, rotation around its centre). */
++        fun textFrame(t: TextDto): SelectionFrame {
++            val m = PagePainter.measureText(t)
++            return SelectionFrame(t.x, t.y, t.x + m[0], t.y + m[1], t.rotation)
++        }
++    }
++}
+diff --git a/app/src/main/java/com/nanote/app/pdf/PdfRenderManager.kt b/app/src/main/java/com/nanote/app/pdf/PdfRenderManager.kt
+index 2f5acf1..de52933 100644
+--- a/app/src/main/java/com/nanote/app/pdf/PdfRenderManager.kt
++++ b/app/src/main/java/com/nanote/app/pdf/PdfRenderManager.kt
+@@ -56,0 +57,10 @@ class PdfRenderManager @Inject constructor(
++    // ---- visible-page priority + prefetch (v2.3.11, bug #9) -----------------
++
++    /** Monotonic token of the newest visible-page batch (see [beginVisibleBatch]). */
++    private val visibleEpoch = java.util.concurrent.atomic.AtomicLong(0L)
++
++    /** Number of visible-page renders currently in flight or waiting for the
++     *  mutex. A prefetch never warms pages while this is positive — the
++     *  user's own page always comes first. */
++    private val pendingVisible = java.util.concurrent.atomic.AtomicInteger(0)
++
+@@ -186,0 +197 @@ class PdfRenderManager @Inject constructor(
++     * Thumbnails (page pop-up, library) use this plain path.
+@@ -189,0 +201,30 @@ class PdfRenderManager @Inject constructor(
++            mutex.withLock { renderCurrentLocked(file, index, targetWidthPx) }
++        }
++
++    /**
++     * Starts a visible-page render batch and returns its token. Every render
++     * of that batch carries the token; once a NEWER batch begins, older
++     * queued requests skip themselves instead of rendering. Fast scrolling
++     * and jumps used to enqueue the pages of every intermediate position,
++     * each serialized behind the single mutex — on a large file the page the
++     * user actually landed on waited behind dozens of useless renders before
++     * appearing in the background colour (bug #9).
++     */
++    fun beginVisibleBatch(): Long = visibleEpoch.incrementAndGet()
++
++    /**
++     * Renders a page of the CURRENT visible batch ([batch] from
++     * [beginVisibleBatch]) — used by the editor for the pages on screen.
++     * Same contract as [renderPage] (shared cached bitmap, fallback engine,
++     * render ledger), except a request that is no longer part of the newest
++     * batch skips itself and returns null: the page a newer batch is already
++     * asking for must not wait behind it.
++     */
++    suspend fun renderVisiblePage(
++        file: File,
++        index: Int,
++        targetWidthPx: Int,
++        batch: Long
++    ): Bitmap? = withContext(Dispatchers.IO) {
++        pendingVisible.incrementAndGet()
++        try {
+@@ -192,3 +233,2 @@ class PdfRenderManager @Inject constructor(
+-                // The cached bitmap is SHARED with every caller — never recycle
+-                // it outside this class. Skip (and evict) entries that some
+-                // caller recycled anyway.
++                // A page cached by a superseded batch is still valid — flip
++                // backs and repeated zoom tiers must stay cache hits.
+@@ -198,8 +238,28 @@ class PdfRenderManager @Inject constructor(
+-                if (isUnsafe(file)) {
+-                    renderPdfboxLocked(file, index, targetWidthPx)?.let { bmp ->
+-                        cache.put(key, bmp)
+-                        bmp
+-                    }
+-                } else {
+-                    renderPlatformLocked(file, index, targetWidthPx, key)
+-                }
++                if (visibleEpoch.get() != batch) null
++                else renderMissLocked(file, index, targetWidthPx, key)
++            }
++        } finally {
++            pendingVisible.decrementAndGet()
++        }
++    }
++
++    /**
++     * Low-priority cache warm for the pages adjacent to the visible window
++     * so a flip or a scroll step lands on a cache hit instead of a blank
++     * page in the background colour (bug #9, large files). Runs strictly
++     * AFTER the visible batch: the render is skipped while any visible-page
++     * request is in flight or waiting, and once a newer batch exists. The
++     * bitmap enters the LRU exactly like a normal render — same key, same
++     * shared-bitmap contract, same ledger around the native engine.
++     */
++    suspend fun prefetchPage(file: File, index: Int, targetWidthPx: Int, batch: Long) {
++        withContext(Dispatchers.IO) {
++            val key = "${file.absolutePath}#$index@$targetWidthPx"
++            if (cache.get(key)?.isRecycled == false) return@withContext
++            mutex.withLock {
++                // Re-check under the lock: another caller may have rendered
++                // this page while this prefetch waited for the mutex.
++                if (cache.get(key)?.isRecycled == false) return@withLock
++                if (pendingVisible.get() > 0) return@withLock
++                if (visibleEpoch.get() != batch) return@withLock
++                renderMissLocked(file, index, targetWidthPx, key)
+@@ -207,0 +268 @@ class PdfRenderManager @Inject constructor(
++    }
+@@ -216,0 +278,23 @@ class PdfRenderManager @Inject constructor(
++    /** Lock-held cache-hit-or-render shared by every entry point. */
++    private fun renderCurrentLocked(file: File, index: Int, targetWidthPx: Int): Bitmap? {
++        val key = "${file.absolutePath}#$index@$targetWidthPx"
++        // The cached bitmap is SHARED with every caller — never recycle
++        // it outside this class. Skip (and evict) entries that some
++        // caller recycled anyway.
++        cache.get(key)?.let { hit ->
++            if (!hit.isRecycled) return hit else cache.remove(key)
++        }
++        return renderMissLocked(file, index, targetWidthPx, key)
++    }
++
++    /** Lock-held MISS path: engine render + cache put (caller checked the cache). */
++    private fun renderMissLocked(file: File, index: Int, targetWidthPx: Int, key: String): Bitmap? {
++        if (isUnsafe(file)) {
++            return renderPdfboxLocked(file, index, targetWidthPx)?.let { bmp ->
++                cache.put(key, bmp)
++                bmp
++            }
++        }
++        return renderPlatformLocked(file, index, targetWidthPx, key)
++    }
++
