@@ -1,0 +1,221 @@
+diff --git a/app/src/main/java/com/nanote/app/data/LibraryRepository.kt b/app/src/main/java/com/nanote/app/data/LibraryRepository.kt
+index 92c2808..3f8c628 100644
+--- a/app/src/main/java/com/nanote/app/data/LibraryRepository.kt
++++ b/app/src/main/java/com/nanote/app/data/LibraryRepository.kt
+@@ -61,0 +62,7 @@ class LibraryRepository @Inject constructor(
++    /**
++     * v2.3.10: single-notebook lookup for the library's post-editor thumbnail
++     * refresh (never throws — a missing row simply skips the refresh).
++     */
++    suspend fun notebookById(id: String): NotebookEntity? =
++        runCatching { notebookDao.byId(id) }.getOrNull()
++
+diff --git a/app/src/main/java/com/nanote/app/data/SettingsRepository.kt b/app/src/main/java/com/nanote/app/data/SettingsRepository.kt
+index e946da5..80c0fb5 100644
+--- a/app/src/main/java/com/nanote/app/data/SettingsRepository.kt
++++ b/app/src/main/java/com/nanote/app/data/SettingsRepository.kt
+@@ -8,0 +9 @@ import androidx.datastore.preferences.core.floatPreferencesKey
++import androidx.datastore.preferences.core.intPreferencesKey
+@@ -17,0 +19 @@ import kotlinx.coroutines.flow.Flow
++import kotlinx.coroutines.flow.first
+@@ -322,0 +325,4 @@ class SettingsRepository @Inject constructor(
++
++        /** Per-document last-viewed page (the namespace is the document id).
++         *  Dynamic keys are safe: Preferences keys compare by name. */
++        fun lastPage(documentId: String) = intPreferencesKey("last_page_$documentId")
+@@ -403,0 +410,14 @@ class SettingsRepository @Inject constructor(
++    // ---- last-viewed page (v2.3.11: reopen where the user left off) ----------
++
++    /** Saved page index the user last viewed in [documentId], or null when the
++     *  document has never been opened-and-left (first open starts at page 0). */
++    suspend fun lastViewedPage(documentId: String): Int? =
++        context.dataStore.data.first()[Keys.lastPage(documentId)]
++
++    /** Remembers [pageIndex] as the last page the user viewed in [documentId].
++     *  DataStore writes are cheap and serialized — the editor debounces these
++     *  and flushes the settled page once more when it is closed. */
++    suspend fun setLastViewedPage(documentId: String, pageIndex: Int) {
++        context.dataStore.edit { it[Keys.lastPage(documentId)] = pageIndex }
++    }
++
+diff --git a/app/src/main/java/com/nanote/app/ui/library/FileGallery.kt b/app/src/main/java/com/nanote/app/ui/library/FileGallery.kt
+index 8ce851b..365878d 100644
+--- a/app/src/main/java/com/nanote/app/ui/library/FileGallery.kt
++++ b/app/src/main/java/com/nanote/app/ui/library/FileGallery.kt
+@@ -53,0 +54 @@ import androidx.compose.runtime.Composable
++import androidx.compose.runtime.collectAsState
+@@ -72,0 +74 @@ import kotlin.math.max
++import kotlinx.coroutines.delay
+@@ -98,0 +101,3 @@ fun NotebookGallery(
++    // v2.3.10: (notebook id, generation) bumped by the ViewModel when the
++    // library reappears after an editor visit — see LibraryViewModel.refreshAfterEditor.
++    val thumbRefresh by vm.thumbRefresh.collectAsState()
+@@ -148,2 +153,13 @@ fun NotebookGallery(
+-                        key2 = nb.updatedAt
+-                    ) { value = vm.thumbs.thumbnail(nb) }
++                        key2 = nb.updatedAt,
++                        key3 = thumbRefresh?.takeIf { it.first == nb.id }
++                    ) {
++                        value = vm.thumbs.thumbnail(nb)
++                        // v2.3.10: last-ditch retry — if every renderer attempt
++                        // failed (file briefly busy / unwritable), try once more
++                        // after a grace period instead of freezing the card on
++                        // the placeholder cover until the next edit.
++                        if (value == null) {
++                            delay(1000)
++                            value = vm.thumbs.thumbnail(nb)
++                        }
++                    }
+diff --git a/app/src/main/java/com/nanote/app/ui/library/LibraryScreen.kt b/app/src/main/java/com/nanote/app/ui/library/LibraryScreen.kt
+index 60b195c..a694292 100644
+--- a/app/src/main/java/com/nanote/app/ui/library/LibraryScreen.kt
++++ b/app/src/main/java/com/nanote/app/ui/library/LibraryScreen.kt
+@@ -199,0 +200,14 @@ fun LibraryScreen(
++    // v2.3.10: record which notebook the user opens so its card refreshes on
++    // return (see LibraryViewModel.refreshAfterEditor).
++    fun openNotebook(id: String) {
++        vm.noteOpened(id)
++        onOpenNotebook(id)
++    }
++
++    // v2.3.10: the library re-enters composition whenever the user leaves the
++    // editor (single-activity navigation keeps the activity RESUMED, so
++    // ON_RESUME never fires there) — refresh the edited card's thumbnail.
++    LaunchedEffect(Unit) {
++        vm.refreshAfterEditor()
++    }
++
+@@ -207 +221 @@ fun LibraryScreen(
+-                onImported = { id -> onOpenNotebook(id) },
++                onImported = { id -> openNotebook(id) },
+@@ -249 +263 @@ fun LibraryScreen(
+-                onOpen = { onOpenNotebook(it.id) },
++                onOpen = { openNotebook(it.id) },
+@@ -263 +277 @@ fun LibraryScreen(
+-                onOpen = { onOpenNotebook(it.id) },
++                onOpen = { openNotebook(it.id) },
+@@ -281 +295 @@ fun LibraryScreen(
+-                onOpen = { onOpenNotebook(it.id) },
++                onOpen = { openNotebook(it.id) },
+@@ -291 +305 @@ fun LibraryScreen(
+-                onOpen = { onOpenNotebook(it.id) },
++                onOpen = { openNotebook(it.id) },
+@@ -438 +452 @@ fun LibraryScreen(
+-            onOpen = { ctxSheetNb = null; onOpenNotebook(nb.id) },
++            onOpen = { ctxSheetNb = null; openNotebook(nb.id) },
+@@ -464 +478 @@ fun LibraryScreen(
+-                vm.createNotebook(title, template, target, width, height, bgColor) { id -> onOpenNotebook(id) }
++                vm.createNotebook(title, template, target, width, height, bgColor) { id -> openNotebook(id) }
+diff --git a/app/src/main/java/com/nanote/app/ui/library/LibraryViewModel.kt b/app/src/main/java/com/nanote/app/ui/library/LibraryViewModel.kt
+index 21d3734..67fd5b0 100644
+--- a/app/src/main/java/com/nanote/app/ui/library/LibraryViewModel.kt
++++ b/app/src/main/java/com/nanote/app/ui/library/LibraryViewModel.kt
+@@ -18,0 +19 @@ import kotlinx.coroutines.flow.stateIn
++import kotlinx.coroutines.delay
+@@ -34,0 +36,7 @@ enum class LibraryKind { ALL, NOTE, PDF }
++/**
++ * Grace before the post-editor thumbnail refresh: the editor's exit save is
++ * asynchronous (temp file + rename after a 350ms guard) — wait it out before
++ * re-rendering, so the refreshed thumbnail reflects the just-saved ink.
++ */
++private const val EXIT_SAVE_GRACE_MS = 600L
++
+@@ -63,0 +72,38 @@ class LibraryViewModel @Inject constructor(
++    // ---- v2.3.10: post-editor thumbnail refresh ------------------------------
++    /** Notebook the user last navigated into from this library. */
++    private var lastOpenedId: String? = null
++    private var thumbRefreshGen = 0
++    private val _thumbRefresh = MutableStateFlow<Pair<String, Int>?>(null)
++
++    /**
++     * (notebook id, generation) bumped when the library reappears after an
++     * editor visit. FileGallery adds it to each card's produceState keys, so
++     * the edited card re-renders its thumbnail even when the editor's
++     * throttled touch left the notebook row (updatedAt) unchanged.
++     */
++    val thumbRefresh: StateFlow<Pair<String, Int>?> = _thumbRefresh.asStateFlow()
++
++    /** Records which notebook the user navigates into (its card refreshes on return). */
++    fun noteOpened(id: String) {
++        lastOpenedId = id
++    }
++
++    /**
++     * v2.3.10: the library screen calls this whenever it re-enters composition
++     * (Compose navigation only recomposes the destination — the activity stays
++     * RESUMED, so ON_RESUME never fires there). The editor's exit save is
++     * asynchronous and its notebook touch throttled, so a quickly edited
++     * document could keep a stale cached thumbnail — or the placeholder cover
++     * after a failed render — until its next edit. Wait out the exit save,
++     * drop the cached thumbnail of the just-edited notebook and bump the
++     * refresh signal so its card re-renders with the saved content.
++     */
++    fun refreshAfterEditor() = viewModelScope.launch {
++        val id = lastOpenedId ?: return@launch
++        delay(EXIT_SAVE_GRACE_MS)
++        val nb = runCatching { repo.notebookById(id) }.getOrNull() ?: return@launch
++        thumbs.invalidate(nb)
++        thumbRefreshGen++
++        _thumbRefresh.value = id to thumbRefreshGen
++    }
++
+diff --git a/app/src/main/java/com/nanote/app/ui/library/ThumbnailRenderer.kt b/app/src/main/java/com/nanote/app/ui/library/ThumbnailRenderer.kt
+index 32eec0c..708e3e5 100644
+--- a/app/src/main/java/com/nanote/app/ui/library/ThumbnailRenderer.kt
++++ b/app/src/main/java/com/nanote/app/ui/library/ThumbnailRenderer.kt
+@@ -13,0 +14 @@ import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.delay
+@@ -17,0 +19,6 @@ import javax.inject.Singleton
++/** Extra render attempts after a failed first try (see [ThumbnailRenderer.thumbnail]). */
++private const val RENDER_RETRIES = 2
++
++/** Backoff between render attempts; cancels with the caller's coroutine. */
++private const val RENDER_RETRY_MS = 250L
++
+@@ -37 +44 @@ class ThumbnailRenderer @Inject constructor(
+-    fun cached(nb: NotebookEntity): Bitmap? = cache.get(key(nb))
++    fun cached(nb: NotebookEntity): Bitmap? = cache.get(key(nb))?.takeIf { !it.isRecycled }
+@@ -41,0 +49,10 @@ class ThumbnailRenderer @Inject constructor(
++    /**
++     * Drops the cached thumbnail of [nb] (its content changed). The editor's
++     * notebook touch is throttled, so an edited document's row — updatedAt is
++     * the cache key — can stay unchanged and a stale entry would otherwise
++     * short-circuit the next thumbnail() call.
++     */
++    fun invalidate(nb: NotebookEntity) {
++        cache.remove(key(nb))
++    }
++
+@@ -43,2 +60,19 @@ class ThumbnailRenderer @Inject constructor(
+-        cache.get(key(nb))?.let { return it }
+-        return withContext(Dispatchers.IO) {
++        cache.get(key(nb))?.takeIf { !it.isRecycled }?.let { return it }
++        // v2.3.10: a single failed render used to freeze the card on the
++        // placeholder cover forever — produceState only restarts when the
++        // notebook row changes. The edit -> exit flow races: the editor saves
++        // the page files asynchronously (temp file + rename) and the PDF
++        // renderer can still be rebinding, so the first attempt can
++        // legitimately fail. Retry a bounded number of times with a
++        // cancellable backoff (scrolling the card away cancels the delay)
++        // instead of giving up after the first null.
++        repeat(RENDER_RETRIES + 1) { attempt ->
++            if (attempt > 0) delay(RENDER_RETRY_MS)
++            val bmp = render(nb, targetWidthPx)
++            if (bmp != null) return bmp
++        }
++        return null
++    }
++
++    private suspend fun render(nb: NotebookEntity, targetWidthPx: Int): Bitmap? =
++        withContext(Dispatchers.IO) {
+@@ -81,2 +115,6 @@ class ThumbnailRenderer @Inject constructor(
+-                bmp?.let { cache.put(key(nb), it) }
+-                bmp
++                // A recycled bitmap must never reach the card (drawing it
++                // throws); treat it as a failed attempt so the retry loop
++                // renders a fresh one.
++                val safe = bmp?.takeIf { !it.isRecycled }
++                safe?.let { cache.put(key(nb), it) }
++                safe
+@@ -85 +122,0 @@ class ThumbnailRenderer @Inject constructor(
+-    }
