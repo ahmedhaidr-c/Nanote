@@ -1,0 +1,15 @@
+diff --git a/app/src/main/java/com/nanote/app/ui/editor/NoteCanvas.kt b/app/src/main/java/com/nanote/app/ui/editor/NoteCanvas.kt
+index 20d1322..5cff0ce 100644
+--- a/app/src/main/java/com/nanote/app/ui/editor/NoteCanvas.kt
++++ b/app/src/main/java/com/nanote/app/ui/editor/NoteCanvas.kt
+@@ -313,7 +313,9 @@ fun NoteCanvas(
+     // pointer-up, and while the pen is down the moves already redraw).
+     val laserClock = remember { Animatable(0f) }
+     LaunchedEffect(laserTrail, state.laserStyle) {
+-        if (laserTrail != null && laserTrail.isNotEmpty() && state.laserStyle != LaserStyle.DOT) {
++        // Delegated state can't smart-cast — bind once, then test.
++        val trail = laserTrail
++        if (trail != null && trail.isNotEmpty() && state.laserStyle != LaserStyle.DOT) {
+             laserClock.animateTo(1f, tween(durationMillis = 60_000))
+         } else {
+             laserClock.snapTo(0f)
