@@ -25,8 +25,8 @@ android {
         applicationId = "com.nanote.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 31
-        versionName = "2.3.11"
+        versionCode = 32
+        versionName = "2.3.12"
         // The on-device translation engine (ML Kit) ships per-ABI native
         // libraries (~16 MB each). x86 / x86_64 only serve emulators — dropping
         // them halves the APK size while covering all physical devices.
@@ -42,6 +42,14 @@ android {
                 storePassword = keystoreProps.getProperty("storePassword")
                 keyAlias = keystoreProps.getProperty("keyAlias")
                 keyPassword = keystoreProps.getProperty("keyPassword")
+                // v2.3.12 install-reliability: sign with ALL schemes
+                // (v1 JAR + v2 Signing Block + v3 rotation-aware). Some OEM
+                // package installers still want a v1 JAR signature even on
+                // API 26+ devices; explicit flags guarantee the APK installs
+                // everywhere regardless of installer quirks.
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
             }
         }
     }
